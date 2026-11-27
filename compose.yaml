@@ -1,0 +1,10 @@
+services:
+  quizmaker:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - quizmaker-data:/data
+    restart: unless-stopped
+volumes:
+  quizmaker-data:
