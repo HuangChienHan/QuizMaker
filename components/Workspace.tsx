@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -139,8 +139,12 @@ export default function Workspace({
   const [practiceBankId, setPracticeBankId] = useState("");
   const [practiceCount, setPracticeCount] = useState("10");
   const [practiceMode, setPracticeMode] = useState<Session["mode"]>("quiz");
+  const [practiceOptionOrder, setPracticeOptionOrder] = useState<
+    "default" | "random"
+  >("default");
   const [examId, setExamId] = useState("");
   const [index, setIndex] = useState(0);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Review states
   const [reviewId, setReviewId] = useState("");
@@ -170,6 +174,9 @@ export default function Workspace({
     setView(nextView);
     if (nextView === "banks") {
       setBankScreen("list");
+    }
+    if (nextView === "practice") {
+      setExamId("");
     }
     setError("");
     setNotice("");
@@ -297,6 +304,69 @@ export default function Workspace({
   const reviewQuestion =
     data?.queue.questions.find((q) => q.id === reviewId) ??
     data?.queue.questions[0];
+
+  useEffect(() => {
+    if (view !== "review" || !reviewQuestion || revealed || busy) return;
+    if (bankModal || batchImportOpen || questionModal || confirmState) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (isTextInputElement(e.target)) return;
+
+      if (e.key === "Enter") {
+        if (selected.length > 0) {
+          e.preventDefault();
+          setRevealed(true);
+        }
+        return;
+      }
+
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        if (reviewQuestion.answers.length === 1 && selected.length === 1) {
+          const currentIdx = reviewQuestion.options.findIndex(
+            (o) => o.id === selected[0],
+          );
+          if (currentIdx !== -1) {
+            e.preventDefault();
+            const delta = e.key === "ArrowDown" ? 1 : -1;
+            const nextIdx =
+              (currentIdx + delta + reviewQuestion.options.length) %
+              reviewQuestion.options.length;
+            setSelected([reviewQuestion.options[nextIdx].id]);
+          }
+        }
+        return;
+      }
+
+      if (/^[1-9]$/.test(e.key)) {
+        const optionIdx = Number(e.key) - 1;
+        if (optionIdx < reviewQuestion.options.length) {
+          e.preventDefault();
+          const optionId = reviewQuestion.options[optionIdx].id;
+          setSelected((prev) =>
+            reviewQuestion.answers.length === 1
+              ? [optionId]
+              : prev.includes(optionId)
+                ? prev.filter((id) => id !== optionId)
+                : [...prev, optionId],
+          );
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    view,
+    reviewQuestion,
+    revealed,
+    busy,
+    selected,
+    bankModal,
+    batchImportOpen,
+    questionModal,
+    confirmState,
+  ]);
 
   const totalQuestions = useMemo(
     () => data?.banks.reduce((n, b) => n + b.questions.length, 0) ?? 0,
@@ -1057,12 +1127,9 @@ export default function Workspace({
                                       className={`q-option-pill ${isCorrect ? "correct" : ""}`}
                                     >
                                       <span className="q-option-letter">
-                                        {isCorrect ? "✓" : `${o.id}.`}
+                                        {isCorrect ? `✓ ${o.id}.` : `${o.id}.`}
                                       </span>
-                                      <span>
-                                        {isCorrect ? `${o.id}. ` : ""}
-                                        {o.text}
-                                      </span>
+                                      <span className="pre">{o.text}</span>
                                     </div>
                                   );
                                 })}
@@ -1135,23 +1202,46 @@ export default function Workspace({
                     index={index}
                     setIndex={setIndex}
                     busy={busy}
-                    save={(questionId, sel) =>
-                      perform(async () => {
-                        await mutate(
-                          {
+                    modalOpen={Boolean(confirmState)}
+                    save={(questionId, sel) => {
+                      setData((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              sessions: prev.sessions.map((s) =>
+                                s.id === exam.id
+                                  ? {
+                                      ...s,
+                                      answers: {
+                                        ...s.answers,
+                                        [questionId]: sel,
+                                      },
+                                    }
+                                  : s,
+                              ),
+                            }
+                          : prev,
+                      );
+                      saveQueueRef.current = saveQueueRef.current
+                        .then(async () => {
+                          await api({
                             action: "session.answer",
                             sessionId: exam.id,
                             questionId,
                             selected: sel,
-                          },
-                          "",
-                        );
-                      })
-                    }
+                          });
+                        })
+                        .catch((e) => {
+                          setError(
+                            e instanceof Error ? e.message : "作答儲存失敗",
+                          );
+                        });
+                    }}
                     onRequestSubmit={() => {
-                      const unanswered =
-                        exam.questions.length -
-                        Object.keys(exam.answers).length;
+                      const answeredCount = Object.values(exam.answers).filter(
+                        (a) => a.length > 0,
+                      ).length;
+                      const unanswered = exam.questions.length - answeredCount;
                       setConfirmState({
                         title: "確認交卷？",
                         message:
@@ -1160,6 +1250,7 @@ export default function Workspace({
                             : "所有題目均已作答，交卷後將立即計算成績並顯示解析。",
                         confirmLabel: "確認交卷",
                         onConfirm: async () => {
+                          await saveQueueRef.current;
                           await mutate(
                             { action: "session.submit", sessionId: exam.id },
                             "已交卷；小考不會改變每日間隔複習排程",
@@ -1167,7 +1258,9 @@ export default function Workspace({
                         },
                       });
                     }}
-                    exit={() => setExamId("")}
+                    exit={() => {
+                      void saveQueueRef.current.then(() => setExamId(""));
+                    }}
                   />
                 ) : (
                   <>
@@ -1191,6 +1284,7 @@ export default function Workspace({
                             bankId: effectivePracticeBankId,
                             count: Number(practiceCount),
                             mode: practiceMode,
+                            shuffleOptions: practiceOptionOrder === "random",
                           });
                           await refresh();
                           setExamId(result.id);
@@ -1283,6 +1377,46 @@ export default function Workspace({
                                   value={modeKey}
                                   checked={practiceMode === modeKey}
                                   onChange={() => setPracticeMode(modeKey)}
+                                  style={{ accentColor: "var(--accent)" }}
+                                />
+                                <span>{title}</span>
+                              </span>
+                              <span className="mode-card-desc">{desc}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="field" style={{ marginTop: 14 }}>
+                        <span className="field-label">選項順序</span>
+                        <div className="mode-grid-2">
+                          {(
+                            [
+                              [
+                                "default",
+                                "預設順序",
+                                "依照題庫原本的選項順序顯示。",
+                              ],
+                              [
+                                "random",
+                                "隨機順序",
+                                "打亂每題選項順序並自動重新對應正確答案。",
+                              ],
+                            ] as ["default" | "random", string, string][]
+                          ).map(([orderKey, title, desc]) => (
+                            <label
+                              key={orderKey}
+                              className={`mode-card ${practiceOptionOrder === orderKey ? "selected" : ""}`}
+                            >
+                              <span className="mode-card-title">
+                                <input
+                                  type="radio"
+                                  name="optionOrder"
+                                  value={orderKey}
+                                  checked={practiceOptionOrder === orderKey}
+                                  onChange={() =>
+                                    setPracticeOptionOrder(orderKey)
+                                  }
                                   style={{ accentColor: "var(--accent)" }}
                                 />
                                 <span>{title}</span>
@@ -1449,6 +1583,7 @@ export default function Workspace({
                       selected={selected}
                       disabled={busy || revealed}
                       revealed={revealed}
+                      showShortcuts={!revealed}
                       change={setSelected}
                     />
 
@@ -2121,17 +2256,31 @@ export default function Workspace({
   );
 }
 
+function isTextInputElement(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const type = (target as HTMLInputElement).type;
+    return type !== "radio" && type !== "checkbox" && type !== "button";
+  }
+  return false;
+}
+
 function Options({
   question,
   selected,
   disabled,
   revealed = false,
+  showShortcuts = false,
   change,
 }: {
   question: Question;
   selected: string[];
   disabled: boolean;
   revealed?: boolean;
+  showShortcuts?: boolean;
   change: (v: string[]) => void;
 }) {
   return (
@@ -2139,7 +2288,7 @@ function Options({
       <legend>
         {question.answers.length > 1 ? "多選題，請勾選所有正確答案" : "單選題"}
       </legend>
-      {question.options.map((o) => {
+      {question.options.map((o, idx) => {
         const isChosen = selected.includes(o.id);
         const isCorrect = question.answers.includes(o.id);
         let stateClass = "";
@@ -2170,7 +2319,12 @@ function Options({
               }
             />
             <span className="option-key">{o.id}.</span>
-            <span className="grow">{o.text}</span>
+            <span className="grow pre">{o.text}</span>
+            {showShortcuts && !revealed && idx < 9 && (
+              <span className="option-kbd" aria-hidden="true">
+                {idx + 1}
+              </span>
+            )}
           </label>
         );
       })}
@@ -2184,6 +2338,7 @@ function Exam({
   index,
   setIndex,
   busy,
+  modalOpen,
   save,
   onRequestSubmit,
   exit,
@@ -2193,17 +2348,104 @@ function Exam({
   index: number;
   setIndex: (n: number) => void;
   busy: boolean;
-  save: (id: string, v: string[]) => Promise<void>;
+  modalOpen: boolean;
+  save: (id: string, v: string[]) => void;
   onRequestSubmit: () => void;
   exit: () => void;
 }) {
   const q = exam.questions[index];
-  const selected = exam.answers[q.id] ?? [];
-  const answeredCount = Object.keys(exam.answers).length;
+  const selected = useMemo(
+    () => exam.answers[q.id] ?? [],
+    [exam.answers, q.id],
+  );
+  const answeredCount = Object.values(exam.answers).filter(
+    (a) => a.length > 0,
+  ).length;
   const progressPct = Math.round(
     (answeredCount / exam.questions.length) * 100,
   );
   const completed = Boolean(exam.completedAt);
+  const isLast = index === exam.questions.length - 1;
+
+  useEffect(() => {
+    if (modalOpen) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (isTextInputElement(e.target)) return;
+
+      if (e.key === "ArrowLeft") {
+        if (index > 0) {
+          e.preventDefault();
+          setIndex(index - 1);
+        }
+        return;
+      }
+
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (!isLast) {
+          setIndex(index + 1);
+        } else if (!completed && !busy) {
+          onRequestSubmit();
+        }
+        return;
+      }
+
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (!isLast) {
+          setIndex(index + 1);
+        } else if (!completed && !busy) {
+          onRequestSubmit();
+        }
+        return;
+      }
+
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        if (!completed && !busy && q.answers.length === 1 && selected.length === 1) {
+          const currentIdx = q.options.findIndex((o) => o.id === selected[0]);
+          if (currentIdx !== -1) {
+            e.preventDefault();
+            const delta = e.key === "ArrowDown" ? 1 : -1;
+            const nextIdx =
+              (currentIdx + delta + q.options.length) % q.options.length;
+            save(q.id, [q.options[nextIdx].id]);
+          }
+        }
+        return;
+      }
+
+      if (!completed && !busy && /^[1-9]$/.test(e.key)) {
+        const optionIdx = Number(e.key) - 1;
+        if (optionIdx < q.options.length) {
+          e.preventDefault();
+          const optionId = q.options[optionIdx].id;
+          const nextSelected =
+            q.answers.length === 1
+              ? [optionId]
+              : selected.includes(optionId)
+                ? selected.filter((id) => id !== optionId)
+                : [...selected, optionId];
+          save(q.id, nextSelected);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    modalOpen,
+    index,
+    isLast,
+    completed,
+    busy,
+    q,
+    selected,
+    setIndex,
+    save,
+    onRequestSubmit,
+  ]);
 
   return (
     <>
@@ -2291,7 +2533,8 @@ function Exam({
           selected={selected}
           disabled={busy || completed}
           revealed={completed}
-          change={(v) => void save(q.id, v)}
+          showShortcuts={!completed}
+          change={(v) => save(q.id, v)}
         />
 
         {completed && (
@@ -2349,6 +2592,28 @@ function Exam({
               交卷計分
             </button>
           )}
+        </div>
+
+        <div className="kbd-hint" aria-label="鍵盤快捷鍵說明">
+          {!completed && (
+            <span>
+              <kbd className="kbd">1</kbd>–
+              <kbd className="kbd">{Math.min(q.options.length, 9)}</kbd>{" "}
+              選擇選項
+            </span>
+          )}
+          {!completed && q.answers.length === 1 && (
+            <span>
+              <kbd className="kbd">↑</kbd> <kbd className="kbd">↓</kbd> 切換選項
+            </span>
+          )}
+          <span>
+            <kbd className="kbd">←</kbd> <kbd className="kbd">→</kbd> 切換前後題
+          </span>
+          <span>
+            <kbd className="kbd">Enter</kbd>{" "}
+            {completed ? "下一題" : isLast ? "交卷確認" : "下一題"}
+          </span>
         </div>
       </section>
     </>

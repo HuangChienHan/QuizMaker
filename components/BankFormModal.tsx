@@ -87,23 +87,76 @@ export default function BankFormModal({
     }
   }
 
-  async function handleJsonFile(file: File) {
+  async function handleJsonFiles(files: File[]) {
+    if (!files.length) return;
     try {
-      if (file.size > 20 * 1024 * 1024) throw new Error("檔案超過 20 MB");
-      const content = await file.text();
-      const parsed = bankFile(JSON.parse(content));
-      setFileName(file.name);
-      setRawText(content);
-      if (!name.trim() && parsed.bank.name) setName(parsed.bank.name);
-      if (!description.trim() && parsed.bank.description)
-        setDescription(parsed.bank.description);
-      setParsedQuestions(
-        parsed.bank.questions.map((q) => ({
-          ...q,
-          id: crypto.randomUUID(),
-          revision: 1,
-        })),
+      const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+      if (totalSize > 20 * 1024 * 1024) {
+        throw new Error("所有檔案合計超過 20 MB");
+      }
+
+      const mergedQuestions: Question[] = [];
+      let firstBankName = "";
+      let firstBankDesc = "";
+      let singleRawContent = "";
+
+      for (const file of files) {
+        try {
+          const content = await file.text();
+          if (files.length === 1) singleRawContent = content;
+          const parsed = bankFile(JSON.parse(content));
+          if (!firstBankName && parsed.bank.name) {
+            firstBankName = parsed.bank.name;
+          }
+          if (!firstBankDesc && parsed.bank.description) {
+            firstBankDesc = parsed.bank.description;
+          }
+          mergedQuestions.push(
+            ...parsed.bank.questions.map((q) => ({
+              ...q,
+              id: crypto.randomUUID(),
+              revision: 1,
+            })),
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "格式不正確";
+          throw new Error(`檔案「${file.name}」讀取失敗：${msg}`);
+        }
+      }
+
+      if (!mergedQuestions.length) {
+        throw new Error("所選檔案中沒有包含任何題目。");
+      }
+
+      const resolvedName = name.trim() || firstBankName || "未命名題庫";
+      const resolvedDesc = description.trim() || firstBankDesc;
+      if (!name.trim() && firstBankName) setName(firstBankName);
+      if (!description.trim() && firstBankDesc) setDescription(firstBankDesc);
+
+      setFileName(
+        files.length === 1
+          ? files[0].name
+          : `${files.length} 個檔案（${files.map((f) => f.name).join("、")}）`,
       );
+      setRawText(
+        files.length === 1
+          ? singleRawContent
+          : JSON.stringify(
+              {
+                format: "quizmaker-bank",
+                version: 1,
+                bank: {
+                  id: crypto.randomUUID(),
+                  name: resolvedName,
+                  description: resolvedDesc,
+                  questions: mergedQuestions,
+                },
+              },
+              null,
+              2,
+            ),
+      );
+      setParsedQuestions(mergedQuestions);
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "無法讀取 JSON 檔案");
@@ -387,19 +440,22 @@ export default function BankFormModal({
             <input
               type="file"
               accept=".json,application/json"
+              multiple
               className="sr-only"
               onChange={(e) => {
-                const f = e.target.files?.[0];
+                const selected = Array.from(e.target.files ?? []);
                 e.target.value = "";
-                if (f) void handleJsonFile(f);
+                if (selected.length) void handleJsonFiles(selected);
               }}
             />
             <Upload size={22} color="var(--accent)" />
             <strong style={{ fontSize: 14, color: "var(--ink)" }}>
-              {fileName ? `已選擇：${fileName}` : "點擊選擇 JSON 題庫檔"}
+              {fileName
+                ? `已選擇：${fileName}`
+                : "點擊選擇 JSON 題庫檔（可一次多選）"}
             </strong>
             <span className="field-hint">
-              支援 QuizMaker 標準格式（上限 20 MB），讀取後會自動帶入預覽
+              支援 QuizMaker 標準格式（合計上限 20 MB），多檔會自動合併並帶入預覽
             </span>
           </label>
 
@@ -505,8 +561,12 @@ export default function BankFormModal({
                           {isCorrect && <Check size={14} />}
                           <span>{o.id}</span>
                         </button>
-                        <input
-                          className="input grow"
+                        <textarea
+                          className="textarea textarea-option grow"
+                          rows={Math.min(
+                            Math.max(o.text.split("\n").length, 1),
+                            6,
+                          )}
                           aria-label={`第 ${idx + 1} 題選項 ${o.id}`}
                           value={o.text}
                           onChange={(e) =>

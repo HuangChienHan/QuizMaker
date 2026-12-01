@@ -206,7 +206,7 @@ export default function QuestionModal({
             </span>
           </div>
           <p className="field-hint">
-            點擊左側代號按鈕標記正確答案；勾選 2 個以上將自動作為多選題。
+            點擊左側代號按鈕標記正確答案；勾選 2 個以上將自動作為多選題。選項支援按 Enter 換行。
           </p>
 
           <div className="stack-sm" style={{ marginTop: 6 }}>
@@ -224,8 +224,9 @@ export default function QuestionModal({
                     {isCorrect && <Check size={14} />}
                     <span>{o.id}</span>
                   </button>
-                  <input
-                    className="input grow"
+                  <textarea
+                    className="textarea textarea-option grow"
+                    rows={Math.min(Math.max(o.text.split("\n").length, 1), 6)}
                     aria-label={`選項 ${o.id}`}
                     placeholder={`輸入選項 ${o.id} 內容…`}
                     value={o.text}

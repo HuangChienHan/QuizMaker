@@ -133,6 +133,7 @@ export function startSession(s: m.Store, value: unknown, now = new Date()) {
   const bank = findBank(s, b.bankId);
   const count = m.integer(b.count, 1, 1000);
   m.check(["quiz", "wrong", "endless"].includes(String(b.mode)), "模式不正確");
+  const shuffleOptions = b.shuffleOptions === true;
   let questions = [...bank.questions];
   if (b.mode === "wrong")
     questions = questions.filter((q) => {
@@ -150,11 +151,29 @@ export function startSession(s: m.Store, value: unknown, now = new Date()) {
   }
   questions = questions.slice(0, count);
   m.check(questions.length, "沒有符合條件的題目");
+  const snapshotQuestions = structuredClone(questions);
+  if (shuffleOptions) {
+    for (const q of snapshotQuestions) {
+      const shuffled = [...q.options];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      const answerSet = new Set(q.answers);
+      const remappedAnswers: string[] = [];
+      q.options = shuffled.map((opt, idx) => {
+        const newId = String.fromCharCode(65 + idx);
+        if (answerSet.has(opt.id)) remappedAnswers.push(newId);
+        return { id: newId, text: opt.text };
+      });
+      q.answers = remappedAnswers;
+    }
+  }
   const session: m.Session = {
     id: randomUUID(),
     bankId: bank.id,
     mode: b.mode as m.Session["mode"],
-    questions: structuredClone(questions),
+    questions: snapshotQuestions,
     answers: {},
     startedAt: now.toISOString(),
     completedAt: null,

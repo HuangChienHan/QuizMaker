@@ -241,6 +241,7 @@ test("§§ 分隔文字匯入支援多行、括號、解析、標籤與來源，
     "§§Q 第一行題幹",
     "第二行 (A) 不會被誤判為選項",
     "§§A 台北 (Taipei)",
+    "位於台灣北部",
     "§§B 台南",
     "§§ANS A",
     "§§EXP 解析第一行",
@@ -260,10 +261,50 @@ test("§§ 分隔文字匯入支援多行、括號、解析、標籤與來源，
     result.bank.questions[0].content,
     "第一行題幹\n第二行 (A) 不會被誤判為選項",
   );
-  assert.equal(result.bank.questions[0].options[0].text, "台北 (Taipei)");
+  assert.equal(
+    result.bank.questions[0].options[0].text,
+    "台北 (Taipei)\n位於台灣北部",
+  );
   assert.equal(result.bank.questions[0].explanation, "解析第一行\n解析第二行");
   assert.deepEqual(result.bank.questions[0].tags, ["地理", "台灣"]);
   assert.equal(result.bank.questions[0].source, "講義");
   assert.deepEqual(result.bank.questions[1].answers, ["A", "B"]);
   assert.throws(() => parseText("§§Q 缺答案\n§§A 甲\n§§B 乙", "文字", "text", () => "q"));
+});
+test("小考隨機選項順序會重新對應正解代號並正確計分，且不改動原題庫", () => {
+  const state = store();
+  state.banks[0].questions[0].options = [
+    { id: "A", text: "正確甲" },
+    { id: "B", text: "錯誤乙" },
+    { id: "C", text: "錯誤丙" },
+    { id: "D", text: "正確丁" },
+  ];
+  state.banks[0].questions[0].answers = ["A", "D"];
+  for (let i = 0; i < 20; i++) {
+    const exam = s.startSession(state, {
+      bankId: "b1",
+      count: 1,
+      mode: "quiz",
+      shuffleOptions: true,
+    });
+    const q = exam.questions[0];
+    assert.deepEqual(
+      q.options.map((o) => o.id),
+      ["A", "B", "C", "D"],
+    );
+    const expectedIds = q.options
+      .filter((o) => o.text === "正確甲" || o.text === "正確丁")
+      .map((o) => o.id);
+    assert.deepEqual(q.answers, expectedIds);
+    s.saveAnswer(state, {
+      sessionId: exam.id,
+      questionId: q.id,
+      selected: expectedIds,
+    });
+    const completed = s.submit(state, exam.id);
+    assert.equal(completed.score, 100);
+  }
+  // Original bank question remains untouched
+  assert.deepEqual(state.banks[0].questions[0].answers, ["A", "D"]);
+  assert.equal(state.banks[0].questions[0].options[0].text, "正確甲");
 });
