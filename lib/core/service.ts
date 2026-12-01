@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import * as m from "./model";
-import { initialProgress, schedule, dayKey, ALGORITHM } from "./scheduler";
 export function findBank(s: m.Store, id: unknown) {
   const b = s.banks.find((b) => b.id === id);
   m.check(b, "找不到題庫");
@@ -55,79 +54,6 @@ export function importBank(s: m.Store, input: unknown) {
   Object.assign(existing, merged);
   return existing;
 }
-export function queue(s: m.Store, bankId?: string, now = new Date()) {
-  const questions = s.banks
-    .filter((b) => !bankId || b.id === bankId)
-    .flatMap((b) => b.questions);
-  const today = dayKey(now, s.settings.timeZone);
-  const introduced = s.reviews.filter(
-    (r) =>
-      r.before.reviews === 0 &&
-      dayKey(new Date(r.at), s.settings.timeZone) === today,
-  ).length;
-  const due = questions
-    .filter((q) =>
-      s.progress.some((p) => p.questionId === q.id && new Date(p.due) <= now),
-    )
-    .sort((a, b) =>
-      s.progress
-        .find((p) => p.questionId === a.id)!
-        .due.localeCompare(s.progress.find((p) => p.questionId === b.id)!.due),
-    );
-  const unseen = questions.filter(
-    (q) => !s.progress.some((p) => p.questionId === q.id),
-  );
-  return {
-    due,
-    newCount: unseen.length,
-    remainingNew: Math.max(0, s.settings.dailyNew - introduced),
-    questions: [
-      ...due,
-      ...unseen.slice(0, Math.max(0, s.settings.dailyNew - introduced)),
-    ],
-  };
-}
-export function review(s: m.Store, value: unknown, now = new Date()) {
-  const body = m.object(value);
-  const q = findQuestion(s, body.questionId);
-  m.check(body.revision === q.revision, "題目已修改，請重新載入");
-  const before =
-    s.progress.find((p) => p.questionId === q.id) ?? initialProgress(q.id, now);
-  m.check(
-    body.lastReview === before.lastReview,
-    "這題已在其他分頁複習，請重新載入",
-  );
-  m.check(
-    queue(s, undefined, now).questions.some((item) => item.id === q.id),
-    "此題尚未到期或已達每日新題上限",
-  );
-  const selected = m.selection(q, body.selected);
-  m.check(selected.length, "請先作答");
-  const correct = m.equalAnswers(q.answers, selected);
-  m.check(
-    ["again", "hard", "good", "easy"].includes(String(body.rating)),
-    "評級不正確",
-  );
-  const rating = body.rating as m.Rating;
-  m.check(correct || rating === "again", "答錯需選擇重新學習");
-  const after = schedule(before, rating, now);
-  s.progress = s.progress.filter((p) => p.questionId !== q.id);
-  s.progress.push(after);
-  const entry: m.Review = {
-    id: randomUUID(),
-    questionId: q.id,
-    at: now.toISOString(),
-    rating,
-    correct,
-    before,
-    after,
-    algorithm: ALGORITHM,
-    question: structuredClone(q),
-    selected,
-  };
-  s.reviews.push(entry);
-  return entry;
-}
 export const MASTERY_THRESHOLD = 3;
 
 export function questionWeight(
@@ -155,12 +81,6 @@ export function bankMastery(s: m.Store, bankId: string): m.BankMastery {
   const counts = new Map<string, { correctCount: number; wrongCount: number }>();
   for (const q of bank.questions) {
     counts.set(q.id, { correctCount: 0, wrongCount: 0 });
-  }
-  for (const r of s.reviews) {
-    const entry = counts.get(r.questionId);
-    if (!entry || Date.parse(r.at) <= resetMs) continue;
-    if (r.correct) entry.correctCount += 1;
-    else entry.wrongCount += 1;
   }
   for (const exam of s.sessions) {
     if (!exam.completedAt || Date.parse(exam.completedAt) <= resetMs) continue;
@@ -251,7 +171,7 @@ export function startSession(s: m.Store, value: unknown, now = new Date()) {
   let questions = [...bank.questions];
   if (b.mode === "wrong")
     questions = questions.filter((q) => {
-      const outcomes = s.reviews.filter(r => r.questionId === q.id).map(r => ({at:r.at,correct:r.correct}));
+      const outcomes: { at: string; correct: boolean }[] = [];
       for (const exam of s.sessions) {
         const snapshot = exam.questions.find(item => item.id === q.id);
         if (exam.completedAt && snapshot) outcomes.push({at:exam.completedAt,correct:m.equalAnswers(snapshot.answers,exam.answers[q.id]??[])});
@@ -328,26 +248,16 @@ export function submit(s: m.Store, id: unknown, now = new Date()) {
   exam.completedAt = now.toISOString();
   return exam;
 }
+export function deleteSession(s: m.Store, id: unknown) {
+  const exam = session(s, id);
+  m.check(!exam.completedAt, "已完成的小考請從歷史紀錄清除");
+  s.sessions = s.sessions.filter((v) => v.id !== exam.id);
+  return { success: true };
+}
 function date(value: unknown) {
   const v = m.text(value, "日期", 100);
   m.check(Number.isFinite(Date.parse(v)), "日期不正確");
   return v;
-}
-function progress(value: unknown): m.Progress {
-  const p = m.object(value);
-  m.check(
-    typeof p.ease === "number" && p.ease >= 1.3 && p.ease <= 3,
-    "難度不正確",
-  );
-  return {
-    questionId: m.id(p.questionId),
-    due: date(p.due),
-    interval: m.integer(p.interval, 0, 36500),
-    ease: p.ease,
-    reviews: m.integer(p.reviews, 0, 10000000),
-    lapses: m.integer(p.lapses, 0, 10000000),
-    lastReview: p.lastReview === null ? null : date(p.lastReview),
-  };
 }
 export function backup(value: unknown): m.Store {
   const f = m.object(value);
@@ -356,7 +266,7 @@ export function backup(value: unknown): m.Store {
     "不支援的備份格式或版本",
   );
   const v = m.object(f.data);
-  for (const key of ["banks", "progress", "reviews", "sessions"])
+  for (const key of ["banks", "sessions"])
     m.check(
       Array.isArray(v[key]) && (v[key] as unknown[]).length <= 100000,
       "備份資料過大或格式錯誤",
@@ -368,53 +278,6 @@ export function backup(value: unknown): m.Store {
   );
   const questionIds = banks.flatMap((b) => b.questions.map((q) => q.id));
   m.unique(questionIds, "題目 ID");
-  const states = (v.progress as unknown[]).map(progress);
-  m.unique(
-    states.map((p) => p.questionId),
-    "學習狀態",
-  );
-  m.check(
-    states.every((p) => questionIds.includes(p.questionId)),
-    "進度引用不存在的題目",
-  );
-  const reviews = (v.reviews as unknown[]).map((value) => {
-    const r = m.object(value);
-    const q = m.question(r.question);
-    const before = progress(r.before),
-      after = progress(r.after);
-    m.check(
-      q.id === r.questionId &&
-        before.questionId === q.id &&
-        after.questionId === q.id,
-      "複習題目不一致",
-    );
-    m.check(
-      ["again", "hard", "good", "easy"].includes(String(r.rating)) &&
-        typeof r.correct === "boolean",
-      "複習評級格式錯誤",
-    );
-    const selected = m.selection(q, r.selected);
-    m.check(
-      m.equalAnswers(q.answers, selected) === r.correct,
-      "複習正誤不一致",
-    );
-    return {
-      id: m.id(r.id),
-      questionId: q.id,
-      at: date(r.at),
-      rating: r.rating as m.Rating,
-      correct: r.correct,
-      before,
-      after,
-      algorithm: m.text(r.algorithm, "排程版本", 100),
-      question: q,
-      selected,
-    };
-  });
-  m.unique(
-    reviews.map((r) => r.id),
-    "複習 ID",
-  );
   const sessions = (v.sessions as unknown[]).map((value) => {
     const e = m.object(value);
     m.check(
@@ -475,10 +338,7 @@ export function backup(value: unknown): m.Store {
   }
   return {
     banks,
-    progress: states,
-    reviews,
     sessions,
-    settings: m.settings(v.settings),
     ...(Object.keys(masteryResetAt).length > 0 ? { masteryResetAt } : {}),
   };
 }

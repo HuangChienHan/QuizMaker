@@ -1,4 +1,4 @@
 import Workspace from "@/components/Workspace";
 export default function Page() {
-  return <Workspace initialView="review" />;
+  return <Workspace initialView="banks" />;
 }

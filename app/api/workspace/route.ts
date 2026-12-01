@@ -31,7 +31,6 @@ export async function GET(request: Request) {
       });
     return NextResponse.json({
       ...s,
-      queue: service.queue(s),
       mastery: service.allBankMastery(s),
     });
   } catch (e) {
@@ -92,22 +91,17 @@ export async function POST(request: Request) {
           const existing = service.findBank(s, incoming.id);
           const otherIds = new Set(s.banks.filter(b => b.id !== incoming.id).flatMap(b => b.questions.map(q => q.id)));
           m.check(incoming.questions.every(q => !otherIds.has(q.id)), "題目 ID 已存在於其他題庫");
-          const oldIds = new Set(existing.questions.map(q => q.id));
-          const keepIds = new Set(incoming.questions.map(q => q.id));
           incoming.questions = incoming.questions.map(q => {
             const old = existing.questions.find(item => item.id === q.id);
             if (old) m.check(q.revision === old.revision, "題目已更新，請重新載入");
             return { ...q, revision: old ? old.revision + 1 : 1 };
           });
           Object.assign(existing, incoming);
-          s.progress = s.progress.filter(p => !oldIds.has(p.questionId) || keepIds.has(p.questionId));
           return existing;
         }
         case "bank.delete": {
           const b = service.findBank(s, body.id);
-          const ids = new Set(b.questions.map((q) => q.id));
           s.banks = s.banks.filter((v) => v.id !== b.id);
-          s.progress = s.progress.filter((p) => !ids.has(p.questionId));
           if (s.masteryResetAt) delete s.masteryResetAt[b.id];
           return { success: true };
         }
@@ -144,33 +138,28 @@ export async function POST(request: Request) {
             "找不到題目",
           );
           b.questions = b.questions.filter((q) => q.id !== body.id);
-          s.progress = s.progress.filter((p) => p.questionId !== body.id);
           return { success: true };
         }
         case "import.preview":
           return service.previewImport(s, body.file);
         case "import.commit":
           return service.importBank(s, body.file);
-        case "review":
-          return service.review(s, body);
         case "session.start":
           return service.startSession(s, body);
         case "session.answer":
           return service.saveAnswer(s, body);
         case "session.submit":
           return service.submit(s, body.sessionId);
+        case "session.delete":
+          return service.deleteSession(s, body.sessionId);
         case "history.clear":
           s.sessions = s.sessions.filter((e) => !e.completedAt);
           return { success: true };
-        case "settings":
-          s.settings = m.settings(body.settings);
-          return s.settings;
         case "restore.preview": {
           const data = service.backup(body.file);
           return {
             banks: data.banks.length,
             questions: data.banks.reduce((n, b) => n + b.questions.length, 0),
-            reviews: data.reviews.length,
             sessions: data.sessions.length,
           };
         }

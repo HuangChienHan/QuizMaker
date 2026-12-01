@@ -80,33 +80,13 @@ const net = require("node:net");
       sessionId: exam.id,
     });
     assert.equal(completed.score, 100);
-    await post({
-      action: "review",
-      questionId: "example-q1",
-      revision: 1,
-      lastReview: null,
-      selected: ["B"],
-      rating: "good",
-    });
-    await post(
-      {
-        action: "review",
-        questionId: "example-q1",
-        revision: 1,
-        lastReview: null,
-        selected: ["B"],
-        rating: "good",
-      },
-      400,
-    );
+    await post({ action: "bank.resetMastery", id: file.bank.id });
     const backup = await (await fetch(url + "/api/workspace?backup=1")).json();
     await post({ action: "restore.preview", file: backup });
     await post({ action: "restore.commit", file: backup, confirm: true });
     assert.equal(fs.readdirSync(path.join(dir, "backups")).length, 1);
     await post({ action: "history.clear" });
     state = await (await fetch(url + "/api/workspace")).json();
-    assert.equal(state.progress.length, 1);
-    assert.equal(state.reviews.length, 1);
     assert.equal(state.sessions.length, 0);
     await post(
       {

@@ -23,28 +23,6 @@ export interface BankFile {
   version: 1;
   bank: Bank;
 }
-export type Rating = "again" | "hard" | "good" | "easy";
-export interface Progress {
-  questionId: string;
-  due: string;
-  interval: number;
-  ease: number;
-  reviews: number;
-  lapses: number;
-  lastReview: string | null;
-}
-export interface Review {
-  id: string;
-  questionId: string;
-  at: string;
-  rating: Rating;
-  correct: boolean;
-  before: Progress;
-  after: Progress;
-  algorithm: string;
-  question: Question;
-  selected: string[];
-}
 export interface Session {
   id: string;
   bankId: string;
@@ -54,10 +32,6 @@ export interface Session {
   startedAt: string;
   completedAt: string | null;
   score: number | null;
-}
-export interface Settings {
-  dailyNew: number;
-  timeZone: string;
 }
 export type MasteryStatus = "normal" | "mastered";
 export interface QuestionMastery {
@@ -78,10 +52,7 @@ export interface BankMastery {
 }
 export interface Store {
   banks: Bank[];
-  progress: Progress[];
-  reviews: Review[];
   sessions: Session[];
-  settings: Settings;
   masteryResetAt?: Record<string, string>;
 }
 export class InputError extends Error {}
@@ -206,14 +177,4 @@ export function selection(q: Question, value: unknown): string[] {
     "答案代號不存在",
   );
   return v;
-}
-export function settings(value: unknown): Settings {
-  const s = object(value);
-  const timeZone = text(s.timeZone, "時區", 100);
-  try {
-    new Intl.DateTimeFormat("en", { timeZone }).format();
-  } catch {
-    throw new InputError("時區不正確");
-  }
-  return { dailyNew: integer(s.dailyNew, 0, 100), timeZone };
 }

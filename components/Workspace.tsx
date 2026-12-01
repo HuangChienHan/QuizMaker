@@ -6,12 +6,10 @@ import {
   AlertCircle,
   ArrowLeft,
   BookOpen,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
-  Clock,
   Download,
   FileQuestion,
   FolderKanban,
@@ -20,11 +18,9 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
   Settings as SettingsIcon,
-  Sparkles,
   Trash2,
   Upload,
   X,
@@ -34,7 +30,6 @@ import type {
   BankFile,
   BankMastery,
   Question,
-  Rating,
   Session,
   Store,
 } from "@/lib/core/model";
@@ -45,15 +40,9 @@ import BankFormModal from "./BankFormModal";
 import BatchImportModal from "./BatchImportModal";
 import MasteryPieChart from "./MasteryPieChart";
 
-type View = "home" | "banks" | "practice" | "review" | "history" | "settings";
+type View = "home" | "banks" | "practice" | "history" | "settings";
 
 type Snapshot = Store & {
-  queue: {
-    due: Question[];
-    newCount: number;
-    remainingNew: number;
-    questions: Question[];
-  };
   mastery: Record<string, BankMastery>;
 };
 
@@ -96,13 +85,6 @@ const MODE_LABELS: Record<Session["mode"], string> = {
   quiz: "一般小考",
   wrong: "錯題重練",
   endless: "無盡練習",
-};
-
-const RATING_LABELS: Record<Rating, string> = {
-  again: "重新學習",
-  hard: "困難",
-  good: "普通",
-  easy: "容易",
 };
 
 export default function Workspace({
@@ -155,11 +137,6 @@ export default function Workspace({
   const [index, setIndex] = useState(0);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  // Review states
-  const [reviewId, setReviewId] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [revealed, setRevealed] = useState(false);
-
   // Restore states
   const [restore, setRestore] = useState<unknown>(null);
   const [restoreFileName, setRestoreFileName] = useState("");
@@ -189,8 +166,6 @@ export default function Workspace({
     }
     setError("");
     setNotice("");
-    setSelected([]);
-    setRevealed(false);
     window.scrollTo({ top: 0, behavior: "instant" });
   }
 
@@ -269,16 +244,6 @@ export default function Workspace({
     return map;
   }, [data]);
 
-  const questionInfoMap = useMemo(() => {
-    const map = new Map<string, { content: string; bankName: string }>();
-    for (const b of data?.banks ?? []) {
-      for (const q of b.questions) {
-        map.set(q.id, { content: q.content, bankName: b.name });
-      }
-    }
-    return map;
-  }, [data]);
-
   const bankTags = useMemo(() => {
     if (!bank) return [];
     const set = new Set<string>();
@@ -320,75 +285,15 @@ export default function Workspace({
   }, [bank, filter, selectedTag, masteryFilter, currentBankMastery]);
 
   const exam = data?.sessions.find((s) => s.id === examId);
-  const reviewQuestion =
-    data?.queue.questions.find((q) => q.id === reviewId) ??
-    data?.queue.questions[0];
-
-  useEffect(() => {
-    if (view !== "review" || !reviewQuestion || revealed || busy) return;
-    if (bankModal || batchImportOpen || questionModal || confirmState) return;
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
-      if (isTextInputElement(e.target)) return;
-
-      if (e.key === "Enter") {
-        if (selected.length > 0) {
-          e.preventDefault();
-          setRevealed(true);
-        }
-        return;
-      }
-
-      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-        if (reviewQuestion.answers.length === 1 && selected.length === 1) {
-          const currentIdx = reviewQuestion.options.findIndex(
-            (o) => o.id === selected[0],
-          );
-          if (currentIdx !== -1) {
-            e.preventDefault();
-            const delta = e.key === "ArrowDown" ? 1 : -1;
-            const nextIdx =
-              (currentIdx + delta + reviewQuestion.options.length) %
-              reviewQuestion.options.length;
-            setSelected([reviewQuestion.options[nextIdx].id]);
-          }
-        }
-        return;
-      }
-
-      if (/^[1-9]$/.test(e.key)) {
-        const optionIdx = Number(e.key) - 1;
-        if (optionIdx < reviewQuestion.options.length) {
-          e.preventDefault();
-          const optionId = reviewQuestion.options[optionIdx].id;
-          setSelected((prev) =>
-            reviewQuestion.answers.length === 1
-              ? [optionId]
-              : prev.includes(optionId)
-                ? prev.filter((id) => id !== optionId)
-                : [...prev, optionId],
-          );
-        }
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    view,
-    reviewQuestion,
-    revealed,
-    busy,
-    selected,
-    bankModal,
-    batchImportOpen,
-    questionModal,
-    confirmState,
-  ]);
 
   const totalQuestions = useMemo(
     () => data?.banks.reduce((n, b) => n + b.questions.length, 0) ?? 0,
+    [data],
+  );
+
+  const totalMastered = useMemo(
+    () =>
+      Object.values(data?.mastery ?? {}).reduce((n, m) => n + m.mastered, 0),
     [data],
   );
 
@@ -406,17 +311,10 @@ export default function Workspace({
     key: View;
     label: string;
     icon: typeof LayoutDashboard;
-    badge?: number;
   }[] = [
     { key: "home", label: "總覽", icon: LayoutDashboard },
     { key: "banks", label: "我的題庫", icon: FolderKanban },
     { key: "practice", label: "小考練習", icon: ClipboardCheck },
-    {
-      key: "review",
-      label: "每日複習",
-      icon: RotateCcw,
-      badge: data?.queue.due.length || undefined,
-    },
     { key: "history", label: "歷史紀錄", icon: HistoryIcon },
     { key: "settings", label: "設定與備份", icon: SettingsIcon },
   ];
@@ -439,7 +337,7 @@ export default function Workspace({
             <span>QuizMaker</span>
           </Link>
           <nav className="app-nav" aria-label="主要導覽">
-            {navItems.map(({ key, label, icon: Icon, badge }) => (
+            {navItems.map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
                 type="button"
@@ -449,9 +347,6 @@ export default function Workspace({
               >
                 <Icon size={16} />
                 <span>{label}</span>
-                {badge !== undefined && badge > 0 && (
-                  <span className="nav-badge">{badge}</span>
-                )}
               </button>
             ))}
           </nav>
@@ -511,7 +406,7 @@ export default function Workspace({
                   <div className="page-title-group">
                     <h1 className="page-title">今天，練習一點。</h1>
                     <p className="page-subtitle">
-                      先複習到期題目，再學習新題。小考成績與間隔複習排程分開記錄。
+                      建立題庫並進行智慧加權小考，系統會自動追蹤每題熟練度，優先加強未練過與答錯的題目。
                     </p>
                   </div>
                 </div>
@@ -535,68 +430,45 @@ export default function Workspace({
                   </article>
                   <article className="metric-card">
                     <div className="metric-top">
-                      <span className="metric-label">到期複習</span>
-                      <Clock size={16} />
+                      <span className="metric-label">已熟練題數</span>
+                      <CheckCircle2 size={16} />
                     </div>
-                    <strong className="metric-value">
-                      {data.queue.due.length}
-                    </strong>
+                    <strong className="metric-value">{totalMastered}</strong>
                   </article>
                   <article className="metric-card">
                     <div className="metric-top">
-                      <span className="metric-label">今日可學新題</span>
-                      <Sparkles size={16} />
+                      <span className="metric-label">已完成小考</span>
+                      <ClipboardCheck size={16} />
                     </div>
                     <strong className="metric-value">
-                      {Math.min(data.queue.newCount, data.queue.remainingNew)}
+                      {completedSessionsCount}
                     </strong>
                   </article>
                 </div>
 
                 <div className="row-center" style={{ marginBottom: 8 }}>
                   {totalQuestions === 0 ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => navigateTo("banks")}
-                      >
-                        <Plus size={16} />
-                        建立或匯入題庫
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled
-                        title="新增題目後即可開始複習"
-                      >
-                        <RotateCcw size={16} />
-                        開始每日複習
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => navigateTo("banks")}
+                    >
+                      <Plus size={16} />
+                      建立或匯入題庫
+                    </button>
                   ) : (
                     <>
                       <button
                         type="button"
                         className="btn btn-primary"
-                        onClick={() => navigateTo("review")}
+                        onClick={() => navigateTo("practice")}
                       >
-                        <RotateCcw size={16} />
-                        開始每日複習
-                        {data.queue.questions.length > 0 &&
-                          `（${data.queue.questions.length} 題）`}
+                        <ClipboardCheck size={16} />
+                        開始小考練習
                       </button>
                       <button
                         type="button"
                         className="btn"
-                        onClick={() => navigateTo("practice")}
-                      >
-                        <ClipboardCheck size={16} />
-                        進行小考練習
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
                         onClick={() => navigateTo("banks")}
                       >
                         <FolderKanban size={16} />
@@ -638,19 +510,48 @@ export default function Workspace({
                             開始於 {new Date(s.startedAt).toLocaleString()}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          className="btn btn-soft btn-sm"
-                          onClick={() => {
-                            setExamId(s.id);
-                            setIndex(0);
-                            setView("practice");
-                            window.scrollTo({ top: 0, behavior: "instant" });
-                          }}
-                        >
-                          <Play size={14} />
-                          繼續作答
-                        </button>
+                        <div className="row" style={{ gap: 8, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-sm"
+                            onClick={() => {
+                              setExamId(s.id);
+                              setIndex(0);
+                              setView("practice");
+                              window.scrollTo({ top: 0, behavior: "instant" });
+                            }}
+                          >
+                            <Play size={14} />
+                            繼續作答
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={busy}
+                            onClick={() =>
+                              setConfirmState({
+                                title: "清除這份未完成的小考進度？",
+                                message:
+                                  "這將移除此未完成測驗與目前的作答進度，不會影響題庫或已完成的小考紀錄。",
+                                confirmLabel: "確認清除",
+                                danger: true,
+                                onConfirm: async () => {
+                                  await mutate(
+                                    {
+                                      action: "session.delete",
+                                      sessionId: s.id,
+                                    },
+                                    "已清除未完成的小考進度",
+                                  );
+                                  if (examId === s.id) setExamId("");
+                                },
+                              })
+                            }
+                          >
+                            <Trash2 size={14} />
+                            清除進度
+                          </button>
+                        </div>
                       </article>
                     ))}
                   </div>
@@ -829,7 +730,7 @@ export default function Workspace({
                                 setConfirmState({
                                   title: `刪除題庫「${b.name}」？`,
                                   message:
-                                    "將永久刪除此題庫與其中的題目學習進度，歷史試卷與複習紀錄仍會保留。",
+                                    "將永久刪除此題庫與其中的題目，歷史試卷快照仍會保留。",
                                   confirmLabel: "確認刪除",
                                   danger: true,
                                   onConfirm: async () => {
@@ -993,7 +894,7 @@ export default function Workspace({
                               setConfirmState({
                                 title: `重置「${bank.name}」的熟練度？`,
                                 message:
-                                  "這不會刪除任何歷史作答紀錄或每日複習紀錄，僅從現在起重新計算此題庫各題的熟練度與出題機率。",
+                                  "這不會刪除任何歷史作答紀錄，僅從現在起重新計算此題庫各題的熟練度與出題機率。",
                                 confirmLabel: "確認重置",
                                 onConfirm: async () => {
                                   await mutate(
@@ -1243,7 +1144,7 @@ export default function Workspace({
                                       setConfirmState({
                                         title: "刪除此題目？",
                                         message:
-                                          "題目將從此題庫移除；歷史試卷與複習紀錄會保留當時的題目快照。",
+                                          "題目將從此題庫移除；歷史試卷會保留當時的題目快照。",
                                         confirmLabel: "確認刪除",
                                         danger: true,
                                         onConfirm: async () => {
@@ -1400,7 +1301,7 @@ export default function Workspace({
                           await saveQueueRef.current;
                           await mutate(
                             { action: "session.submit", sessionId: exam.id },
-                            "已交卷；小考不會改變每日間隔複習排程",
+                            "已交卷，熟練度已更新",
                           );
                         },
                       });
@@ -1698,260 +1599,58 @@ export default function Workspace({
                                 {new Date(s.startedAt).toLocaleString()}
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              className="btn btn-soft btn-sm"
-                              onClick={() => {
-                                setExamId(s.id);
-                                setIndex(0);
-                                window.scrollTo({
-                                  top: 0,
-                                  behavior: "instant",
-                                });
-                              }}
+                            <div
+                              className="row"
+                              style={{ gap: 8, flexShrink: 0 }}
                             >
-                              <Play size={14} />
-                              繼續作答
-                            </button>
+                              <button
+                                type="button"
+                                className="btn btn-soft btn-sm"
+                                onClick={() => {
+                                  setExamId(s.id);
+                                  setIndex(0);
+                                  window.scrollTo({
+                                    top: 0,
+                                    behavior: "instant",
+                                  });
+                                }}
+                              >
+                                <Play size={14} />
+                                繼續作答
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                disabled={busy}
+                                onClick={() =>
+                                  setConfirmState({
+                                    title: "清除這份未完成的小考進度？",
+                                    message:
+                                      "這將移除此未完成測驗與目前的作答進度，不會影響題庫或已完成的小考紀錄。",
+                                    confirmLabel: "確認清除",
+                                    danger: true,
+                                    onConfirm: async () => {
+                                      await mutate(
+                                        {
+                                          action: "session.delete",
+                                          sessionId: s.id,
+                                        },
+                                        "已清除未完成的小考進度",
+                                      );
+                                      if (examId === s.id) setExamId("");
+                                    },
+                                  })
+                                }
+                              >
+                                <Trash2 size={14} />
+                                清除進度
+                              </button>
+                            </div>
                           </article>
                         ))}
                       </div>
                     )}
                   </>
-                )}
-              </>
-            )}
-
-            {/* ==================== DAILY REVIEW ==================== */}
-            {view === "review" && (
-              <>
-                <div className="page-header">
-                  <div className="page-title-group">
-                    <div className="page-title-row">
-                      <h1 className="page-title">每日複習</h1>
-                      <span className="badge badge-accent">
-                        到期 {data.queue.due.length} 題
-                      </span>
-                      <span className="badge badge-neutral">
-                        今日剩餘新題額度 {data.queue.remainingNew}
-                      </span>
-                    </div>
-                    <p className="page-subtitle">
-                      依間隔複習排程安排每日題目。答錯的題目會在 10 分鐘後再次出現。
-                    </p>
-                  </div>
-                </div>
-
-                {reviewQuestion ? (
-                  <section className="card" key={reviewQuestion.id}>
-                    <div className="row" style={{ marginBottom: 12, gap: 8 }}>
-                      {questionInfoMap.get(reviewQuestion.id)?.bankName && (
-                        <span className="badge badge-neutral">
-                          {questionInfoMap.get(reviewQuestion.id)?.bankName}
-                        </span>
-                      )}
-                      <span className="badge badge-accent">
-                        {reviewQuestion.answers.length > 1
-                          ? "多選題"
-                          : "單選題"}
-                      </span>
-                    </div>
-
-                    <h2
-                      style={{
-                        margin: "0 0 8px",
-                        fontSize: 20,
-                        lineHeight: 1.45,
-                        whiteSpace: "pre-wrap",
-                      }}
-                    >
-                      {reviewQuestion.content}
-                    </h2>
-
-                    <Options
-                      question={reviewQuestion}
-                      selected={selected}
-                      disabled={busy || revealed}
-                      revealed={revealed}
-                      showShortcuts={!revealed}
-                      change={setSelected}
-                    />
-
-                    {!revealed ? (
-                      <div className="row-center">
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={busy || !selected.length}
-                          onClick={() => setRevealed(true)}
-                        >
-                          看答案與解析
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="stack">
-                        <div
-                          className={`banner ${
-                            equalAnswers(reviewQuestion.answers, selected)
-                              ? ""
-                              : "error"
-                          }`}
-                          style={{ marginBottom: 0 }}
-                        >
-                          <span className="banner-content">
-                            {equalAnswers(reviewQuestion.answers, selected) ? (
-                              <CheckCircle2 size={17} />
-                            ) : (
-                              <AlertCircle size={17} />
-                            )}
-                            <span>
-                              {equalAnswers(reviewQuestion.answers, selected)
-                                ? "答對了"
-                                : "答錯了"}{" "}
-                              · 正解：{reviewQuestion.answers.join("、")}
-                            </span>
-                          </span>
-                        </div>
-
-                        <div className="explanation-box">
-                          {reviewQuestion.explanation || "這題尚未提供解析。"}
-                        </div>
-
-                        <div>
-                          <p
-                            style={{
-                              margin: "4px 0 0",
-                              fontSize: 14,
-                              fontWeight: 600,
-                            }}
-                          >
-                            剛才的記憶程度如何？（答錯僅能選擇重新學習，猜對也可重學）
-                          </p>
-                          <div className="rating-grid">
-                            {(
-                              [
-                                ["again", "重新學習", "10 分鐘後"],
-                                ["hard", "困難", "較短間隔"],
-                                ["good", "普通", "標準間隔"],
-                                ["easy", "容易", "較長間隔"],
-                              ] as [Rating, string, string][]
-                            ).map(([rating, label, sub]) => {
-                              const isWrong = !equalAnswers(
-                                reviewQuestion.answers,
-                                selected,
-                              );
-                              return (
-                                <button
-                                  key={rating}
-                                  type="button"
-                                  className={`rating-btn ${rating === "again" ? "again" : ""}`}
-                                  disabled={
-                                    busy || (rating !== "again" && isWrong)
-                                  }
-                                  onClick={() =>
-                                    void perform(async () => {
-                                      await mutate(
-                                        {
-                                          action: "review",
-                                          questionId: reviewQuestion.id,
-                                          revision: reviewQuestion.revision,
-                                          lastReview:
-                                            data.progress.find(
-                                              (p) =>
-                                                p.questionId ===
-                                                reviewQuestion.id,
-                                            )?.lastReview ?? null,
-                                          selected,
-                                          rating,
-                                        },
-                                        "已安排下次複習",
-                                      );
-                                      setSelected([]);
-                                      setRevealed(false);
-                                      setReviewId("");
-                                    })
-                                  }
-                                >
-                                  <strong>{label}</strong>
-                                  <span>{sub}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </section>
-                ) : (
-                  <section className="empty-state">
-                    <span className="empty-icon">
-                      <Check size={22} />
-                    </span>
-                    <h2 className="empty-title">目前沒有待複習題目</h2>
-                    <p className="empty-desc">
-                      可以建立或匯入更多題目、調整每日新題上限，或稍後再回來檢查到期題。
-                    </p>
-                    <div className="row" style={{ marginTop: 6 }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={busy}
-                        onClick={() => void perform(refresh)}
-                      >
-                        <RefreshCw size={15} />
-                        重新檢查到期題
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-soft"
-                        onClick={() => navigateTo("banks")}
-                      >
-                        前往管理題庫
-                      </button>
-                    </div>
-                  </section>
-                )}
-
-                <div className="section-header">
-                  <h2 className="section-title">下次複習排程</h2>
-                </div>
-
-                {data.progress.length === 0 ? (
-                  <div className="empty-state empty-state-compact">
-                    <p className="empty-desc">
-                      完成每日複習後，題目的下次複習時間會顯示在這裡。
-                    </p>
-                  </div>
-                ) : (
-                  <div className="stack">
-                    {data.progress
-                      .slice()
-                      .sort((a, b) => a.due.localeCompare(b.due))
-                      .slice(0, 20)
-                      .map((p) => {
-                        const info = questionInfoMap.get(p.questionId);
-                        return (
-                          <article
-                            key={p.questionId}
-                            className="card card-compact row-between"
-                          >
-                            <div className="grow stack-sm" style={{ gap: 4 }}>
-                              <strong>
-                                {info?.content ?? "（題目已移除）"}
-                              </strong>
-                              <span className="muted" style={{ fontSize: 13 }}>
-                                {info?.bankName ? `${info.bankName} · ` : ""}
-                                已複習 {p.reviews} 次
-                              </span>
-                            </div>
-                            <span className="badge badge-neutral">
-                              <Clock size={12} />
-                              {new Date(p.due).toLocaleString()}
-                            </span>
-                          </article>
-                        );
-                      })}
-                  </div>
                 )}
               </>
             )}
@@ -1963,7 +1662,7 @@ export default function Workspace({
                   <div className="page-title-group">
                     <h1 className="page-title">歷史紀錄</h1>
                     <p className="page-subtitle">
-                      檢視歷次小考作答快照與每日複習評級紀錄。
+                      檢視歷次小考作答快照與成績紀錄。
                     </p>
                   </div>
                   <div className="page-actions">
@@ -1975,7 +1674,7 @@ export default function Workspace({
                         setConfirmState({
                           title: "清除已完成的小考紀錄？",
                           message:
-                            "將移除所有已完成的小考紀錄；每日複習紀錄與間隔排程不受影響。",
+                            "將移除所有已完成的小考紀錄，題庫與題目內容不受影響。",
                           confirmLabel: "確認清除",
                           danger: true,
                           onConfirm: async () => {
@@ -2059,48 +1758,6 @@ export default function Workspace({
                       })}
                   </div>
                 )}
-
-                <div className="section-header">
-                  <h2 className="section-title">最近複習</h2>
-                </div>
-
-                {data.reviews.length === 0 ? (
-                  <div className="empty-state empty-state-compact">
-                    <p className="empty-desc">尚無每日複習紀錄。</p>
-                  </div>
-                ) : (
-                  <div className="stack">
-                    {data.reviews
-                      .slice(-50)
-                      .reverse()
-                      .map((r) => (
-                        <article key={r.id} className="card card-compact">
-                          <div className="row-between" style={{ gap: 10 }}>
-                            <strong className="grow">
-                              {r.question.content}
-                            </strong>
-                            <div className="row" style={{ gap: 6 }}>
-                              <span
-                                className={`badge ${r.correct ? "badge-success" : "badge-danger"}`}
-                              >
-                                {r.correct ? "答對" : "答錯"}
-                              </span>
-                              <span className="badge badge-neutral">
-                                {RATING_LABELS[r.rating]}
-                              </span>
-                            </div>
-                          </div>
-                          <p
-                            className="muted"
-                            style={{ fontSize: 13, margin: "6px 0 0" }}
-                          >
-                            複習時間：{new Date(r.at).toLocaleString()} ·
-                            下次排程：{new Date(r.after.due).toLocaleString()}
-                          </p>
-                        </article>
-                      ))}
-                  </div>
-                )}
               </>
             )}
 
@@ -2111,84 +1768,17 @@ export default function Workspace({
                   <div className="page-title-group">
                     <h1 className="page-title">設定與備份</h1>
                     <p className="page-subtitle">
-                      調整每日學習節奏，或匯出與還原完整的本機資料庫備份。
+                      匯出與還原完整的本機資料庫備份。
                     </p>
                   </div>
                 </div>
-
-                <form
-                  className="card"
-                  key={`${data.settings.dailyNew}-${data.settings.timeZone}`}
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const f = new FormData(e.currentTarget);
-                    void perform(() =>
-                      mutate(
-                        {
-                          action: "settings",
-                          settings: {
-                            dailyNew: Number(f.get("dailyNew")),
-                            timeZone: f.get("timeZone"),
-                          },
-                        },
-                        "設定已儲存",
-                      ).then(() => undefined),
-                    );
-                  }}
-                >
-                  <h2
-                    className="section-title"
-                    style={{ marginBottom: 16 }}
-                  >
-                    學習排程設定
-                  </h2>
-                  <div className="form-grid-2">
-                    <div className="field">
-                      <label className="field-label" htmlFor="set-daily-new">
-                        <span>每日新題上限（所有題庫合計）</span>
-                      </label>
-                      <input
-                        id="set-daily-new"
-                        className="input"
-                        type="number"
-                        name="dailyNew"
-                        min={0}
-                        max={100}
-                        defaultValue={data.settings.dailyNew}
-                        required
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label" htmlFor="set-timezone">
-                        <span>學習日的時區</span>
-                      </label>
-                      <input
-                        id="set-timezone"
-                        className="input"
-                        name="timeZone"
-                        defaultValue={data.settings.timeZone}
-                        required
-                        placeholder="Asia/Taipei"
-                      />
-                    </div>
-                  </div>
-                  <div className="row-center" style={{ marginTop: 16 }}>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="btn btn-primary"
-                    >
-                      儲存設定
-                    </button>
-                  </div>
-                </form>
 
                 <section className="card">
                   <h2 className="section-title" style={{ marginBottom: 8 }}>
                     完整備份與還原
                   </h2>
                   <p className="muted" style={{ margin: "0 0 18px" }}>
-                    完整備份包含所有題庫、小考作答與複習進度。若只想分享單一題庫，請在「我的題庫」使用匯出功能。
+                    完整備份包含所有題庫、小考作答紀錄與熟練度重置設定。若只想分享單一題庫，請在「我的題庫」使用匯出功能。
                   </p>
 
                   <div className="stack">
@@ -2236,13 +1826,12 @@ export default function Workspace({
                             const summary = await api<{
                               banks: number;
                               questions: number;
-                              reviews: number;
                               sessions: number;
                             }>({ action: "restore.preview", file });
                             setRestore(file);
                             setRestoreFileName(f.name);
                             setRestoreSummary(
-                              `${summary.banks} 個題庫、${summary.questions} 題、${summary.reviews} 筆複習、${summary.sessions} 份試卷`,
+                              `${summary.banks} 個題庫、${summary.questions} 題、${summary.sessions} 份試卷`,
                             );
                           });
                         }}
@@ -2298,8 +1887,6 @@ export default function Workspace({
                                   setRestoreFileName("");
                                   setExamId("");
                                   setIndex(0);
-                                  setSelected([]);
-                                  setRevealed(false);
                                   setBankScreen("list");
                                 },
                               })
@@ -2315,11 +1902,10 @@ export default function Workspace({
 
                 <section className="card">
                   <h2 className="section-title" style={{ marginBottom: 8 }}>
-                    關於學習排程
+                    關於熟練度與本機資料
                   </h2>
                   <p style={{ margin: "0 0 8px", color: "var(--ink-secondary)" }}>
-                    目前使用 QuizMaker SM-2 inspired v1。重新學習為 10
-                    分鐘；普通從 1 天、3 天開始，再依記憶難度延長。小考不影響每日複習排程。
+                    淨答對次數（答對 − 答錯）達 3 次以上判定為「熟練」。智慧加權出題會優先提高未練過與答錯題的出現機率，同時降低熟練題比例。
                   </p>
                   <p style={{ margin: 0, color: "var(--muted)", fontSize: 14 }}>
                     資料儲存在執行此應用的電腦本機資料庫中，不需帳號即可離線使用。

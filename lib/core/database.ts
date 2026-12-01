@@ -24,13 +24,7 @@ export function openDatabase(file: string) {
       );
       const state: Store = {
         banks: [],
-        progress: [],
-        reviews: [],
         sessions: [],
-        settings: {
-          dailyNew: 10,
-          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        },
       };
       const legacy = db
         .prepare(
@@ -150,13 +144,18 @@ export function database() {
   return singleton;
 }
 export function readStore(db = database()): Store {
-  return JSON.parse(
+  const raw = JSON.parse(
     (
       db.prepare("SELECT data FROM qm_state WHERE id=1").get() as {
         data: string;
       }
     ).data,
-  );
+  ) as Partial<Store>;
+  return {
+    banks: raw.banks ?? [],
+    sessions: raw.sessions ?? [],
+    ...(raw.masteryResetAt ? { masteryResetAt: raw.masteryResetAt } : {}),
+  };
 }
 export function changeStore<T>(work: (s: Store) => T, db = database()): T {
   return db.transaction(() => {

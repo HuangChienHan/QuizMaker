@@ -6,7 +6,6 @@ const os = require("node:os");
 const path = require("node:path");
 const m = require("../lib/core/model.ts");
 const s = require("../lib/core/service.ts");
-const scheduler = require("../lib/core/scheduler.ts");
 const d = require("../lib/core/database.ts");
 const sample = () => ({
   id: "b1",
@@ -30,10 +29,7 @@ const sample = () => ({
 });
 const store = () => ({
   banks: [sample()],
-  progress: [],
-  reviews: [],
   sessions: [],
-  settings: { dailyNew: 1, timeZone: "Asia/Taipei" },
 });
 test("驗證選項、答案、重複題目與格式版本", () => {
   assert.throws(() => m.question({ ...sample().questions[0], answers: ["Z"] }));
@@ -66,75 +62,7 @@ test("匯入預覽不寫入、合併保留未包含的題目、跨題庫 ID 不�
     s.importBank(state, { ...file, bank: { ...file.bank, id: "b2" } }),
   );
 });
-test("排程重學 10 分鐘，普通 1 天、3 天，答錯不得標記容易，重複送出被拒", () => {
-  const state = store(),
-    now = new Date("2026-11-27T00:00:00Z");
-  assert.equal(
-    scheduler.schedule(scheduler.initialProgress("x", now), "again", now).due,
-    "2026-11-27T00:10:00.000Z",
-  );
-  assert.throws(() =>
-    s.review(
-      state,
-      {
-        questionId: "q1",
-        revision: 1,
-        lastReview: null,
-        selected: ["B"],
-        rating: "easy",
-      },
-      now,
-    ),
-  );
-  const body = {
-    questionId: "q1",
-    revision: 1,
-    lastReview: null,
-    selected: ["A"],
-    rating: "good",
-  };
-  s.review(state, body, now);
-  assert.equal(state.progress[0].interval, 1);
-  assert.throws(() => s.review(state, body, now));
-  s.review(
-    state,
-    { ...body, lastReview: now.toISOString() },
-    new Date("2026-11-28T00:00:00Z"),
-  );
-  assert.equal(state.progress[0].interval, 3);
-});
-test("新題上限以使用者時區跨日重置，到期複習不受新題限制", () => {
-  const state = store();
-  state.banks[0].questions.push({
-    ...sample().questions[0],
-    id: "q2",
-    content: "第二題",
-  });
-  const now = new Date("2026-11-27T15:59:00Z");
-  s.review(
-    state,
-    {
-      questionId: "q1",
-      revision: 1,
-      lastReview: null,
-      selected: ["B"],
-      rating: "again",
-    },
-    now,
-  );
-  assert.equal(s.queue(state, undefined, now).questions.length, 0);
-  assert.equal(
-    s.queue(state, undefined, new Date("2026-11-27T16:00:00Z")).questions
-      .length,
-    1,
-  );
-  assert.equal(
-    s.queue(state, undefined, new Date("2026-11-27T16:10:00Z")).questions
-      .length,
-    2,
-  );
-});
-test("測驗保存答案、快照與交卷冪等；不改變複習進度", () => {
+test("測驗保存答案、快照與交卷冪等", () => {
   const state = store();
   const exam = s.startSession(state, { bankId: "b1", count: 10, mode: "quiz" });
   s.saveAnswer(state, {
@@ -145,8 +73,6 @@ test("測驗保存答案、快照與交卷冪等；不改變複習進度", () =>
   state.banks[0].questions[0].answers = ["B"];
   s.submit(state, exam.id);
   assert.equal(exam.score, 100);
-  assert.deepEqual(state.progress, []);
-  assert.deepEqual(state.reviews, []);
   assert.equal(s.submit(state, exam.id).score, 100);
   assert.throws(() =>
     s.saveAnswer(state, {
@@ -156,7 +82,7 @@ test("測驗保存答案、快照與交卷冪等；不改變複習進度", () =>
     }),
   );
 });
-test("備份往返驗證、拒絕孤兒進度與非法答案；刪除題目不影響歷史快照", () => {
+test("備份往返驗證、拒絕非法格式；刪除題目不影響歷史快照", () => {
   const state = store();
   const exam = s.startSession(state, { bankId: "b1", count: 1, mode: "quiz" });
   s.saveAnswer(state, {
@@ -168,8 +94,7 @@ test("備份往返驗證、拒絕孤兒進度與非法答案；刪除題目不�
   state.banks = [];
   const restored = s.backup(s.exportBackup(state));
   assert.equal(restored.sessions[0].score, 100);
-  state.progress = [scheduler.initialProgress("missing", new Date())];
-  assert.throws(() => s.backup(s.exportBackup(state)));
+  assert.throws(() => s.backup({ format: "quizmaker-backup", version: 2, data: {} }));
 });
 test("資料庫初始化可重複，transaction 回滾，重新開啟保持作答", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qm-test-"));
@@ -233,7 +158,7 @@ test("舊 SQLite 升級保留題目與歷史，先建立遷移備份", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-test('錯題模式包含小考錯題，最近答對後退出，且不更動排程',()=>{const state=store();const exam=s.startSession(state,{bankId:'b1',count:1,mode:'quiz'},new Date('2026-01-01'));s.submit(state,exam.id,new Date('2026-01-01'));const wrong=s.startSession(state,{bankId:'b1',count:1,mode:'wrong'});assert.equal(wrong.questions.length,1);s.saveAnswer(state,{sessionId:wrong.id,questionId:'q1',selected:['A']});s.submit(state,wrong.id,new Date('2026-02-01'));assert.throws(()=>s.startSession(state,{bankId:'b1',count:1,mode:'wrong'}));assert.deepEqual(state.progress,[]);});
+test('錯題模式包含小考錯題，最近答對後退出',()=>{const state=store();const exam=s.startSession(state,{bankId:'b1',count:1,mode:'quiz'},new Date('2026-01-01'));s.submit(state,exam.id,new Date('2026-01-01'));const wrong=s.startSession(state,{bankId:'b1',count:1,mode:'wrong'});assert.equal(wrong.questions.length,1);s.saveAnswer(state,{sessionId:wrong.id,questionId:'q1',selected:['A']});s.submit(state,wrong.id,new Date('2026-02-01'));assert.throws(()=>s.startSession(state,{bankId:'b1',count:1,mode:'wrong'}));});
 test("§§ 分隔文字匯入支援多行、括號、解析、標籤與來源，缺欄拒絕", () => {
   const { parseText } = require("../lib/core/importers.ts");
   let n = 0;
@@ -406,4 +331,16 @@ test("重置熟練度不刪除歷史紀錄，僅重算熟練度並隨備份保�
   s.saveAnswer(restored, { sessionId: examAfter.id, questionId: "q1", selected: ["A"] });
   s.submit(restored, examAfter.id, tAfter);
   assert.equal(s.bankMastery(restored, "b1").questions.q1.correctCount, 1);
+});
+
+test("刪除未完成小考進度，並拒絕透過此操作刪除已交卷紀錄", () => {
+  const state = store();
+  const pending = s.startSession(state, { bankId: "b1", count: 1, mode: "quiz" });
+  const done = s.startSession(state, { bankId: "b1", count: 1, mode: "quiz" });
+  s.submit(state, done.id);
+
+  s.deleteSession(state, pending.id);
+  assert.equal(state.sessions.length, 1);
+  assert.equal(state.sessions[0].id, done.id);
+  assert.throws(() => s.deleteSession(state, done.id));
 });
