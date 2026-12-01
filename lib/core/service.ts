@@ -128,12 +128,126 @@ export function review(s: m.Store, value: unknown, now = new Date()) {
   s.reviews.push(entry);
   return entry;
 }
+export const MASTERY_THRESHOLD = 3;
+
+export function questionWeight(
+  correctCount: number,
+  wrongCount: number,
+): number {
+  const total = correctCount + wrongCount;
+  const netScore = correctCount - wrongCount;
+  if (netScore < 0) {
+    return 4.5 + Math.min(Math.abs(netScore), 5) * 1.5;
+  }
+  if (total === 0) {
+    return 4.5;
+  }
+  if (netScore < MASTERY_THRESHOLD) {
+    return wrongCount > 0 ? 2.5 : 2.0;
+  }
+  return Math.max(0.15, 0.6 * Math.pow(0.6, netScore - MASTERY_THRESHOLD));
+}
+
+export function bankMastery(s: m.Store, bankId: string): m.BankMastery {
+  const bank = findBank(s, bankId);
+  const resetAt = s.masteryResetAt?.[bank.id] ?? null;
+  const resetMs = resetAt ? Date.parse(resetAt) : -Infinity;
+  const counts = new Map<string, { correctCount: number; wrongCount: number }>();
+  for (const q of bank.questions) {
+    counts.set(q.id, { correctCount: 0, wrongCount: 0 });
+  }
+  for (const r of s.reviews) {
+    const entry = counts.get(r.questionId);
+    if (!entry || Date.parse(r.at) <= resetMs) continue;
+    if (r.correct) entry.correctCount += 1;
+    else entry.wrongCount += 1;
+  }
+  for (const exam of s.sessions) {
+    if (!exam.completedAt || Date.parse(exam.completedAt) <= resetMs) continue;
+    for (const q of exam.questions) {
+      const entry = counts.get(q.id);
+      if (!entry) continue;
+      const selected = exam.answers[q.id] ?? [];
+      if (selected.length === 0) continue;
+      if (m.equalAnswers(q.answers, selected)) entry.correctCount += 1;
+      else entry.wrongCount += 1;
+    }
+  }
+  const questions: Record<string, m.QuestionMastery> = {};
+  let mastered = 0;
+  let normal = 0;
+  for (const q of bank.questions) {
+    const { correctCount, wrongCount } = counts.get(q.id)!;
+    const netScore = correctCount - wrongCount;
+    const status: m.MasteryStatus =
+      netScore >= MASTERY_THRESHOLD ? "mastered" : "normal";
+    if (status === "mastered") mastered += 1;
+    else normal += 1;
+    questions[q.id] = {
+      questionId: q.id,
+      correctCount,
+      wrongCount,
+      netScore,
+      status,
+      weight: questionWeight(correctCount, wrongCount),
+    };
+  }
+  return {
+    bankId: bank.id,
+    total: bank.questions.length,
+    mastered,
+    normal,
+    resetAt,
+    questions,
+  };
+}
+
+export function allBankMastery(s: m.Store): Record<string, m.BankMastery> {
+  const result: Record<string, m.BankMastery> = {};
+  for (const b of s.banks) {
+    result[b.id] = bankMastery(s, b.id);
+  }
+  return result;
+}
+
+export function resetBankMastery(
+  s: m.Store,
+  bankId: unknown,
+  now = new Date(),
+): m.BankMastery {
+  const bank = findBank(s, bankId);
+  if (!s.masteryResetAt) s.masteryResetAt = {};
+  s.masteryResetAt[bank.id] = now.toISOString();
+  return bankMastery(s, bank.id);
+}
+
+export function weightedSample<T>(
+  items: T[],
+  weights: number[],
+  count: number,
+  rng: () => number = Math.random,
+): T[] {
+  const scored = items.map((item, idx) => {
+    const w = Math.max(1e-9, weights[idx] ?? 1);
+    const u = Math.max(1e-12, Math.min(1 - 1e-12, rng()));
+    return { item, key: Math.log(u) / w };
+  });
+  scored.sort((a, b) => b.key - a.key);
+  const picked = scored.slice(0, count).map((entry) => entry.item);
+  for (let i = picked.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [picked[i], picked[j]] = [picked[j], picked[i]];
+  }
+  return picked;
+}
+
 export function startSession(s: m.Store, value: unknown, now = new Date()) {
   const b = m.object(value);
   const bank = findBank(s, b.bankId);
   const count = m.integer(b.count, 1, 1000);
   m.check(["quiz", "wrong", "endless"].includes(String(b.mode)), "模式不正確");
   const shuffleOptions = b.shuffleOptions === true;
+  const strategy = b.strategy === "random" ? "random" : "weighted";
   let questions = [...bank.questions];
   if (b.mode === "wrong")
     questions = questions.filter((q) => {
@@ -145,11 +259,17 @@ export function startSession(s: m.Store, value: unknown, now = new Date()) {
       const last = outcomes.sort((a,b)=>a.at.localeCompare(b.at)).at(-1);
       return last && !last.correct;
     });
-  for (let i = questions.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [questions[i], questions[j]] = [questions[j], questions[i]];
+  if (b.mode !== "wrong" && strategy === "weighted") {
+    const mastery = bankMastery(s, bank.id);
+    const weights = questions.map((q) => mastery.questions[q.id]?.weight ?? 1);
+    questions = weightedSample(questions, weights, count);
+  } else {
+    for (let i = questions.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [questions[i], questions[j]] = [questions[j], questions[i]];
+    }
+    questions = questions.slice(0, count);
   }
-  questions = questions.slice(0, count);
   m.check(questions.length, "沒有符合條件的題目");
   const snapshotQuestions = structuredClone(questions);
   if (shuffleOptions) {
@@ -341,12 +461,25 @@ export function backup(value: unknown): m.Store {
     sessions.map((e) => e.id),
     "測驗 ID",
   );
+  const masteryResetAt: Record<string, string> = {};
+  if (v.masteryResetAt !== undefined) {
+    const rawReset = m.object(v.masteryResetAt);
+    const bankIds = new Set(banks.map((b) => b.id));
+    for (const [bankId, resetTime] of Object.entries(rawReset)) {
+      const validId = m.id(bankId);
+      const validDate = date(resetTime);
+      if (bankIds.has(validId)) {
+        masteryResetAt[validId] = validDate;
+      }
+    }
+  }
   return {
     banks,
     progress: states,
     reviews,
     sessions,
     settings: m.settings(v.settings),
+    ...(Object.keys(masteryResetAt).length > 0 ? { masteryResetAt } : {}),
   };
 }
 export function exportBackup(s: m.Store) {

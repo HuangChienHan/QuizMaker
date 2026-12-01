@@ -308,3 +308,102 @@ test("小考隨機選項順序會重新對應正解代號並正確計分，且�
   assert.deepEqual(state.banks[0].questions[0].answers, ["A", "D"]);
   assert.equal(state.banks[0].questions[0].options[0].text, "正確甲");
 });
+
+test("熟練度計算：淨答對 >= 3 為熟練、答錯扣抵次數、未作答不計入，且熟練題降低權重但保留出現機率", () => {
+  const state = store();
+  state.banks[0].questions.push({
+    ...sample().questions[0],
+    id: "q2",
+    content: "第二題",
+  });
+  // Unpracticed
+  let bm = s.bankMastery(state, "b1");
+  assert.equal(bm.mastered, 0);
+  assert.equal(bm.normal, 2);
+  assert.equal(bm.questions.q1.status, "normal");
+  assert.equal(bm.questions.q1.weight, 4.5);
+
+  // Helper to record an exam answer at a given time
+  const recordQuiz = (qid, selected, iso) => {
+    const t = new Date(iso);
+    const exam = s.startSession(state, { bankId: "b1", count: 2, mode: "quiz" }, t);
+    if (selected) {
+      s.saveAnswer(state, { sessionId: exam.id, questionId: qid, selected });
+    }
+    s.submit(state, exam.id, t);
+  };
+
+  // q1: 3 correct -> mastered (net = 3)
+  recordQuiz("q1", ["A"], "2026-01-01T00:00:00Z");
+  recordQuiz("q1", ["A"], "2026-01-02T00:00:00Z");
+  recordQuiz("q1", ["A"], "2026-01-03T00:00:00Z");
+
+  // q2: 1 wrong + 3 correct -> still normal (net = 2); unanswered q2 above didn't penalize it!
+  recordQuiz("q2", ["B"], "2026-01-04T00:00:00Z");
+  bm = s.bankMastery(state, "b1");
+  assert.equal(bm.questions.q2.wrongCount, 1);
+  assert.equal(bm.questions.q2.correctCount, 0);
+  assert.ok(bm.questions.q2.weight > 4.5); // wrong question boosted
+
+  recordQuiz("q2", ["A"], "2026-01-05T00:00:00Z");
+  recordQuiz("q2", ["A"], "2026-01-06T00:00:00Z");
+  recordQuiz("q2", ["A"], "2026-01-07T00:00:00Z");
+  bm = s.bankMastery(state, "b1");
+  assert.equal(bm.questions.q1.status, "mastered");
+  assert.equal(bm.questions.q2.status, "normal");
+  assert.equal(bm.questions.q2.netScore, 2);
+  assert.ok(bm.questions.q1.weight < bm.questions.q2.weight);
+  assert.ok(bm.questions.q1.weight > 0);
+
+  // q2: 4th correct -> now net = 3 -> mastered!
+  recordQuiz("q2", ["A"], "2026-01-08T00:00:00Z");
+  bm = s.bankMastery(state, "b1");
+  assert.equal(bm.mastered, 2);
+  assert.equal(bm.normal, 0);
+  assert.equal(bm.questions.q2.status, "mastered");
+});
+
+test("加權抽題大幅提高錯題/未練題比例，但熟練題仍有抽中機會", () => {
+  const items = ["mastered", "wrong"];
+  const weights = [s.questionWeight(5, 0), s.questionWeight(0, 2)];
+  let masteredPicks = 0;
+  let wrongPicks = 0;
+  for (let i = 0; i < 2000; i++) {
+    const [picked] = s.weightedSample(items, weights, 1);
+    if (picked === "mastered") masteredPicks++;
+    else wrongPicks++;
+  }
+  assert.ok(wrongPicks > masteredPicks * 10);
+  assert.ok(masteredPicks > 0);
+});
+
+test("重置熟練度不刪除歷史紀錄，僅重算熟練度並隨備份保存", () => {
+  const state = store();
+  for (let i = 1; i <= 3; i++) {
+    const t = new Date(`2026-01-0${i}T00:00:00Z`);
+    const exam = s.startSession(state, { bankId: "b1", count: 1, mode: "quiz" }, t);
+    s.saveAnswer(state, { sessionId: exam.id, questionId: "q1", selected: ["A"] });
+    s.submit(state, exam.id, t);
+  }
+  assert.equal(s.bankMastery(state, "b1").mastered, 1);
+  assert.equal(state.sessions.length, 3);
+
+  const resetTime = new Date("2026-01-10T00:00:00Z");
+  const afterReset = s.resetBankMastery(state, "b1", resetTime);
+  assert.equal(afterReset.mastered, 0);
+  assert.equal(afterReset.normal, 1);
+  assert.equal(afterReset.questions.q1.correctCount, 0);
+  assert.equal(state.sessions.length, 3); // history preserved!
+
+  // Backup round-trip preserves masteryResetAt
+  const restored = s.backup(s.exportBackup(state));
+  assert.equal(restored.masteryResetAt.b1, resetTime.toISOString());
+  assert.equal(s.bankMastery(restored, "b1").mastered, 0);
+
+  // Answers after reset count again
+  const tAfter = new Date("2026-01-11T00:00:00Z");
+  const examAfter = s.startSession(restored, { bankId: "b1", count: 1, mode: "quiz" }, tAfter);
+  s.saveAnswer(restored, { sessionId: examAfter.id, questionId: "q1", selected: ["A"] });
+  s.submit(restored, examAfter.id, tAfter);
+  assert.equal(s.bankMastery(restored, "b1").questions.q1.correctCount, 1);
+});

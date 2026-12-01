@@ -29,7 +29,11 @@ export async function GET(request: Request) {
           "Content-Disposition": 'attachment; filename="quizmaker-backup.json"',
         },
       });
-    return NextResponse.json({ ...s, queue: service.queue(s) });
+    return NextResponse.json({
+      ...s,
+      queue: service.queue(s),
+      mastery: service.allBankMastery(s),
+    });
   } catch (e) {
     return failure(e);
   }
@@ -104,7 +108,11 @@ export async function POST(request: Request) {
           const ids = new Set(b.questions.map((q) => q.id));
           s.banks = s.banks.filter((v) => v.id !== b.id);
           s.progress = s.progress.filter((p) => !ids.has(p.questionId));
+          if (s.masteryResetAt) delete s.masteryResetAt[b.id];
           return { success: true };
+        }
+        case "bank.resetMastery": {
+          return service.resetBankMastery(s, body.id);
         }
         case "question.save": {
           const b = service.findBank(s, body.bankId);

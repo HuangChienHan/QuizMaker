@@ -32,6 +32,7 @@ import {
 import type {
   Bank,
   BankFile,
+  BankMastery,
   Question,
   Rating,
   Session,
@@ -42,6 +43,7 @@ import { ConfirmModal } from "./Modal";
 import QuestionModal, { createFreshQuestion } from "./QuestionModal";
 import BankFormModal from "./BankFormModal";
 import BatchImportModal from "./BatchImportModal";
+import MasteryPieChart from "./MasteryPieChart";
 
 type View = "home" | "banks" | "practice" | "review" | "history" | "settings";
 
@@ -52,6 +54,7 @@ type Snapshot = Store & {
     remainingNew: number;
     questions: Question[];
   };
+  mastery: Record<string, BankMastery>;
 };
 
 type ConfirmState = {
@@ -118,6 +121,9 @@ export default function Workspace({
   const [bankScreen, setBankScreen] = useState<"list" | "detail">("list");
   const [filter, setFilter] = useState("");
   const [selectedTag, setSelectedTag] = useState("");
+  const [masteryFilter, setMasteryFilter] = useState<
+    "all" | "normal" | "mastered"
+  >("all");
   const [expandedExplanations, setExpandedExplanations] = useState<
     Record<string, boolean>
   >({});
@@ -142,6 +148,9 @@ export default function Workspace({
   const [practiceOptionOrder, setPracticeOptionOrder] = useState<
     "default" | "random"
   >("default");
+  const [practiceStrategy, setPracticeStrategy] = useState<
+    "weighted" | "random"
+  >("weighted");
   const [examId, setExamId] = useState("");
   const [index, setIndex] = useState(0);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -190,6 +199,7 @@ export default function Workspace({
     setBankScreen("detail");
     setFilter("");
     setSelectedTag("");
+    setMasteryFilter("all");
     setExpandedExplanations({});
     if (!preserveNotice) setNotice("");
     setError("");
@@ -280,6 +290,11 @@ export default function Workspace({
     return [...set];
   }, [bank]);
 
+  const currentBankMastery = useMemo(
+    () => (bank ? (data?.mastery?.[bank.id] ?? null) : null),
+    [data, bank],
+  );
+
   const filteredQuestions = useMemo(() => {
     if (!bank) return [];
     const keyword = filter.trim().toLowerCase();
@@ -287,6 +302,10 @@ export default function Workspace({
       .map((q, idx) => ({ q, idx }))
       .filter(({ q }) => {
         if (selectedTag && !q.tags.includes(selectedTag)) return false;
+        if (masteryFilter !== "all") {
+          const status = currentBankMastery?.questions[q.id]?.status ?? "normal";
+          if (status !== masteryFilter) return false;
+        }
         if (!keyword) return true;
         const haystack = [
           q.content,
@@ -298,7 +317,7 @@ export default function Workspace({
           .toLowerCase();
         return haystack.includes(keyword);
       });
-  }, [bank, filter, selectedTag]);
+  }, [bank, filter, selectedTag, masteryFilter, currentBankMastery]);
 
   const exam = data?.sessions.find((s) => s.id === examId);
   const reviewQuestion =
@@ -707,7 +726,14 @@ export default function Workspace({
                   </div>
                 ) : (
                   <div className="bank-grid">
-                    {data.banks.map((b) => (
+                    {data.banks.map((b) => {
+                      const bMastery = data.mastery?.[b.id];
+                      const masteredCount = bMastery?.mastered ?? 0;
+                      const masteredPct =
+                        b.questions.length > 0
+                          ? Math.round((masteredCount / b.questions.length) * 100)
+                          : 0;
+                      return (
                       <article className="bank-card" key={b.id}>
                         <div className="bank-card-header">
                           <button
@@ -727,6 +753,23 @@ export default function Workspace({
                         <p className="bank-card-desc">
                           {b.description || "尚無題庫說明"}
                         </p>
+
+                        {b.questions.length > 0 && (
+                          <div className="bank-mastery-mini">
+                            <div className="bank-mastery-mini-row">
+                              <span>熟悉度</span>
+                              <span>
+                                熟練 {masteredCount} / {b.questions.length}（{masteredPct}%）
+                              </span>
+                            </div>
+                            <div className="bank-mastery-bar" aria-hidden="true">
+                              <div
+                                className="bank-mastery-bar-fill"
+                                style={{ width: `${masteredPct}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
 
                         <div className="bank-card-footer">
                           <div className="row" style={{ gap: 6 }}>
@@ -804,7 +847,8 @@ export default function Workspace({
                           </div>
                         </div>
                       </article>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </>
@@ -915,6 +959,61 @@ export default function Workspace({
                       </div>
                     </div>
 
+                    {bank.questions.length > 0 && currentBankMastery && (
+                      <section
+                        className="card mastery-card"
+                        aria-label="題庫熟悉度"
+                      >
+                        <div className="mastery-card-main">
+                          <MasteryPieChart
+                            mastered={currentBankMastery.mastered}
+                            normal={currentBankMastery.normal}
+                          />
+                          <div className="mastery-card-info">
+                            <h2 className="mastery-card-title">題庫熟悉度</h2>
+                            <p className="mastery-card-desc">
+                              淨答對次數（答對 − 答錯）達 3 次以上判定為「熟練」。練習時會自動提高未練題與答錯題的出現機率，並降低熟練題的出現機率。
+                            </p>
+                            {currentBankMastery.resetAt && (
+                              <p className="mastery-card-meta">
+                                上次重置熟練度：
+                                {new Date(
+                                  currentBankMastery.resetAt,
+                                ).toLocaleString()}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="mastery-card-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busy}
+                            onClick={() =>
+                              setConfirmState({
+                                title: `重置「${bank.name}」的熟練度？`,
+                                message:
+                                  "這不會刪除任何歷史作答紀錄或每日複習紀錄，僅從現在起重新計算此題庫各題的熟練度與出題機率。",
+                                confirmLabel: "確認重置",
+                                onConfirm: async () => {
+                                  await mutate(
+                                    {
+                                      action: "bank.resetMastery",
+                                      id: bank.id,
+                                    },
+                                    `已重置「${bank.name}」的熟練度`,
+                                  );
+                                },
+                              })
+                            }
+                          >
+                            <RotateCcw size={14} />
+                            重置熟練度
+                          </button>
+                        </div>
+                      </section>
+                    )}
+
                     <div className="bank-toolbar">
                       <div className="search-box">
                         <Search size={16} className="search-icon" />
@@ -959,6 +1058,33 @@ export default function Workspace({
                       </button>
                     </div>
 
+                    {bank.questions.length > 0 && (
+                      <div className="tag-bar" aria-label="熟練度篩選">
+                        {(
+                          [
+                            ["all", `全部（${bank.questions.length}）`],
+                            [
+                              "normal",
+                              `普通（${currentBankMastery?.normal ?? bank.questions.length}）`,
+                            ],
+                            [
+                              "mastered",
+                              `熟練（${currentBankMastery?.mastered ?? 0}）`,
+                            ],
+                          ] as ["all" | "normal" | "mastered", string][]
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`tag-chip ${masteryFilter === key ? "active" : ""}`}
+                            onClick={() => setMasteryFilter(key)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     {bankTags.length > 0 && (
                       <div className="tag-bar" aria-label="標籤篩選">
                         <button
@@ -985,7 +1111,9 @@ export default function Workspace({
                       </div>
                     )}
 
-                    {(filter.trim() || selectedTag) &&
+                    {(filter.trim() ||
+                      selectedTag ||
+                      masteryFilter !== "all") &&
                       bank.questions.length > 0 && (
                         <p
                           className="muted"
@@ -1041,6 +1169,7 @@ export default function Workspace({
                           onClick={() => {
                             setFilter("");
                             setSelectedTag("");
+                            setMasteryFilter("all");
                           }}
                         >
                           清除篩選條件
@@ -1050,6 +1179,11 @@ export default function Workspace({
                       <div className="stack">
                         {filteredQuestions.map(({ q, idx }) => {
                           const showExp = Boolean(expandedExplanations[q.id]);
+                          const qMastery = currentBankMastery?.questions[q.id];
+                          const isMastered = qMastery?.status === "mastered";
+                          const practicedTotal =
+                            (qMastery?.correctCount ?? 0) +
+                            (qMastery?.wrongCount ?? 0);
                           const hasMeta =
                             q.tags.length > 0 ||
                             Boolean(q.source) ||
@@ -1065,6 +1199,19 @@ export default function Workspace({
                                     <span className="badge badge-accent">
                                       {q.answers.length > 1 ? "多選" : "單選"} ·
                                       正解 {q.answers.join("、")}
+                                    </span>
+                                    <span
+                                      className={`badge ${isMastered ? "badge-success" : "badge-neutral"}`}
+                                      title={
+                                        practicedTotal > 0
+                                          ? `答對 ${qMastery?.correctCount ?? 0} 次、答錯 ${qMastery?.wrongCount ?? 0} 次（淨答對 ${qMastery?.netScore ?? 0}）`
+                                          : "尚未練習"
+                                      }
+                                    >
+                                      {isMastered ? "熟練" : "普通"}
+                                      {practicedTotal > 0
+                                        ? ` · 對 ${qMastery?.correctCount ?? 0} / 錯 ${qMastery?.wrongCount ?? 0}`
+                                        : ""}
                                     </span>
                                   </div>
                                   <p className="question-card-content">
@@ -1285,6 +1432,7 @@ export default function Workspace({
                             count: Number(practiceCount),
                             mode: practiceMode,
                             shuffleOptions: practiceOptionOrder === "random",
+                            strategy: practiceStrategy,
                           });
                           await refresh();
                           setExamId(result.id);
@@ -1386,6 +1534,48 @@ export default function Workspace({
                           ))}
                         </div>
                       </div>
+
+                      {practiceMode !== "wrong" && (
+                        <div className="field" style={{ marginTop: 14 }}>
+                          <span className="field-label">出題策略</span>
+                          <div className="mode-grid-2">
+                            {(
+                              [
+                                [
+                                  "weighted",
+                                  "智慧加權（推薦）",
+                                  "優先提高未練過與答錯題的出現機率，並降低熟練題比例。",
+                                ],
+                                [
+                                  "random",
+                                  "純隨機出題",
+                                  "題庫內所有題目以相同機率隨機抽取。",
+                                ],
+                              ] as ["weighted" | "random", string, string][]
+                            ).map(([strategyKey, title, desc]) => (
+                              <label
+                                key={strategyKey}
+                                className={`mode-card ${practiceStrategy === strategyKey ? "selected" : ""}`}
+                              >
+                                <span className="mode-card-title">
+                                  <input
+                                    type="radio"
+                                    name="strategy"
+                                    value={strategyKey}
+                                    checked={practiceStrategy === strategyKey}
+                                    onChange={() =>
+                                      setPracticeStrategy(strategyKey)
+                                    }
+                                    style={{ accentColor: "var(--accent)" }}
+                                  />
+                                  <span>{title}</span>
+                                </span>
+                                <span className="mode-card-desc">{desc}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       <div className="field" style={{ marginTop: 14 }}>
                         <span className="field-label">選項順序</span>

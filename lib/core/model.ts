@@ -59,12 +59,30 @@ export interface Settings {
   dailyNew: number;
   timeZone: string;
 }
+export type MasteryStatus = "normal" | "mastered";
+export interface QuestionMastery {
+  questionId: string;
+  correctCount: number;
+  wrongCount: number;
+  netScore: number;
+  status: MasteryStatus;
+  weight: number;
+}
+export interface BankMastery {
+  bankId: string;
+  total: number;
+  mastered: number;
+  normal: number;
+  resetAt: string | null;
+  questions: Record<string, QuestionMastery>;
+}
 export interface Store {
   banks: Bank[];
   progress: Progress[];
   reviews: Review[];
   sessions: Session[];
   settings: Settings;
+  masteryResetAt?: Record<string, string>;
 }
 export class InputError extends Error {}
 export function check(condition: unknown, message: string): asserts condition {
