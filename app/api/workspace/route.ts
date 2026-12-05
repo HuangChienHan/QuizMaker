@@ -146,6 +146,8 @@ export async function POST(request: Request) {
           return service.importBank(s, body.file);
         case "session.start":
           return service.startSession(s, body);
+        case "session.next":
+          return service.nextEndlessQuestion(s, body.sessionId);
         case "session.answer":
           return service.saveAnswer(s, body);
         case "session.submit":

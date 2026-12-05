@@ -1285,18 +1285,42 @@ export default function Workspace({
                           );
                         });
                     }}
+                    onNextQuestion={() => {
+                      void perform(async () => {
+                        await saveQueueRef.current;
+                        const updated = await api<Session>({
+                          action: "session.next",
+                          sessionId: exam.id,
+                        });
+                        setData((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                sessions: prev.sessions.map((s) =>
+                                  s.id === updated.id ? updated : s,
+                                ),
+                              }
+                            : prev,
+                        );
+                        setIndex(updated.questions.length - 1);
+                      });
+                    }}
                     onRequestSubmit={() => {
                       const answeredCount = Object.values(exam.answers).filter(
                         (a) => a.length > 0,
                       ).length;
                       const unanswered = exam.questions.length - answeredCount;
+                      const isEndless = exam.mode === "endless";
                       setConfirmState({
-                        title: "確認交卷？",
-                        message:
-                          unanswered > 0
+                        title: isEndless ? "確認結束測驗？" : "確認交卷？",
+                        message: isEndless
+                          ? unanswered > 0
+                            ? `目前已出 ${exam.questions.length} 題，還有 ${unanswered} 題尚未作答；結束後將立即計算成績並更新熟練度。`
+                            : `已完成 ${exam.questions.length} 題，結束後將立即計算成績並顯示解析。`
+                          : unanswered > 0
                             ? `還有 ${unanswered} 題尚未作答，交卷後未作答的題目將計為答錯。`
                             : "所有題目均已作答，交卷後將立即計算成績並顯示解析。",
-                        confirmLabel: "確認交卷",
+                        confirmLabel: isEndless ? "確認結束" : "確認交卷",
                         onConfirm: async () => {
                           await saveQueueRef.current;
                           await mutate(
@@ -1330,7 +1354,9 @@ export default function Workspace({
                           const result = await api<Session>({
                             action: "session.start",
                             bankId: effectivePracticeBankId,
-                            count: Number(practiceCount),
+                            ...(practiceMode === "endless"
+                              ? {}
+                              : { count: Number(practiceCount) }),
                             mode: practiceMode,
                             shuffleOptions: practiceOptionOrder === "random",
                             strategy: practiceStrategy,
@@ -1380,16 +1406,30 @@ export default function Workspace({
                           >
                             <span>出題數</span>
                           </label>
-                          <input
-                            id="practice-count"
-                            className="input"
-                            type="number"
-                            min={1}
-                            max={1000}
-                            value={practiceCount}
-                            onChange={(e) => setPracticeCount(e.target.value)}
-                            required
-                          />
+                          {practiceMode === "endless" ? (
+                            <div
+                              id="practice-count"
+                              className="input"
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                color: "var(--muted)",
+                              }}
+                            >
+                              不限題數（無盡連續出題）
+                            </div>
+                          ) : (
+                            <input
+                              id="practice-count"
+                              className="input"
+                              type="number"
+                              min={1}
+                              max={1000}
+                              value={practiceCount}
+                              onChange={(e) => setPracticeCount(e.target.value)}
+                              required
+                            />
+                          )}
                         </div>
                       </div>
 
@@ -2116,6 +2156,7 @@ function Exam({
   busy,
   modalOpen,
   save,
+  onNextQuestion,
   onRequestSubmit,
   exit,
 }: {
@@ -2126,6 +2167,7 @@ function Exam({
   busy: boolean;
   modalOpen: boolean;
   save: (id: string, v: string[]) => void;
+  onNextQuestion: () => void;
   onRequestSubmit: () => void;
   exit: () => void;
 }) {
@@ -2141,6 +2183,7 @@ function Exam({
     (answeredCount / exam.questions.length) * 100,
   );
   const completed = Boolean(exam.completedAt);
+  const isEndless = exam.mode === "endless";
   const isLast = index === exam.questions.length - 1;
 
   useEffect(() => {
@@ -2163,7 +2206,8 @@ function Exam({
         if (!isLast) {
           setIndex(index + 1);
         } else if (!completed && !busy) {
-          onRequestSubmit();
+          if (isEndless) onNextQuestion();
+          else onRequestSubmit();
         }
         return;
       }
@@ -2173,7 +2217,8 @@ function Exam({
         if (!isLast) {
           setIndex(index + 1);
         } else if (!completed && !busy) {
-          onRequestSubmit();
+          if (isEndless) onNextQuestion();
+          else onRequestSubmit();
         }
         return;
       }
@@ -2214,12 +2259,14 @@ function Exam({
     modalOpen,
     index,
     isLast,
+    isEndless,
     completed,
     busy,
     q,
     selected,
     setIndex,
     save,
+    onNextQuestion,
     onRequestSubmit,
   ]);
 
@@ -2246,17 +2293,20 @@ function Exam({
             </span>
           </div>
           <span className="muted" style={{ fontSize: 13.5, fontWeight: 600 }}>
-            第 {index + 1} / {exam.questions.length} 題 · 已作答{" "}
-            {answeredCount} 題
+            {isEndless && !completed
+              ? `第 ${index + 1} 題 · 已作答 ${answeredCount} 題`
+              : `第 ${index + 1} / ${exam.questions.length} 題 · 已作答 ${answeredCount} 題`}
           </span>
         </div>
 
-        <div className="progress-track" aria-hidden="true">
-          <div
-            className="progress-fill"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
+        {!(isEndless && !completed) && (
+          <div className="progress-track" aria-hidden="true">
+            <div
+              className="progress-fill"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        )}
 
         <div className="question-dots" aria-label="題目快速跳轉">
           {exam.questions.map((item, i) => {
@@ -2352,8 +2402,11 @@ function Exam({
             <button
               type="button"
               className="btn"
-              disabled={busy || index === exam.questions.length - 1}
-              onClick={() => setIndex(index + 1)}
+              disabled={busy || (isLast && (!isEndless || completed))}
+              onClick={() => {
+                if (!isLast) setIndex(index + 1);
+                else if (isEndless && !completed) onNextQuestion();
+              }}
             >
               下一題
             </button>
@@ -2365,7 +2418,7 @@ function Exam({
               disabled={busy}
               onClick={onRequestSubmit}
             >
-              交卷計分
+              {isEndless ? "結束測驗" : "交卷計分"}
             </button>
           )}
         </div>
@@ -2388,7 +2441,7 @@ function Exam({
           </span>
           <span>
             <kbd className="kbd">Enter</kbd>{" "}
-            {completed ? "下一題" : isLast ? "交卷確認" : "下一題"}
+            {completed || isEndless ? "下一題" : isLast ? "交卷確認" : "下一題"}
           </span>
         </div>
       </section>

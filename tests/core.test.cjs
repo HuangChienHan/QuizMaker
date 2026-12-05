@@ -344,3 +344,27 @@ test("刪除未完成小考進度，並拒絕透過此操作刪除已交卷紀�
   assert.equal(state.sessions[0].id, done.id);
   assert.throws(() => s.deleteSession(state, done.id));
 });
+
+test("無盡模式不限題數可連續追加題目，且正確計分、更新熟練度並通過備份驗證", () => {
+  const state = store();
+  const exam = s.startSession(state, { bankId: "b1", mode: "endless", shuffleOptions: true });
+  assert.equal(exam.questions.length, 1);
+  assert.equal(exam.mode, "endless");
+
+  s.nextEndlessQuestion(state, exam.id);
+  s.nextEndlessQuestion(state, exam.id);
+  assert.equal(exam.questions.length, 3);
+  assert.equal(new Set(exam.questions.map((q) => q.id)).size, 3);
+
+  for (const q of exam.questions) {
+    s.saveAnswer(state, { sessionId: exam.id, questionId: q.id, selected: q.answers });
+  }
+  const finished = s.submit(state, exam.id);
+  assert.equal(finished.score, 100);
+  assert.equal(s.bankMastery(state, "b1").questions.q1.correctCount, 3);
+  assert.equal(s.bankMastery(state, "b1").mastered, 1);
+
+  const restored = s.backup(s.exportBackup(state));
+  assert.equal(restored.sessions[0].questions.length, 3);
+  assert.throws(() => s.nextEndlessQuestion(state, exam.id));
+});

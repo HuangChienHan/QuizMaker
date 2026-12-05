@@ -4,6 +4,7 @@ export interface Option {
 }
 export interface Question {
   id: string;
+  sourceId?: string;
   content: string;
   options: Option[];
   answers: string[];
@@ -32,6 +33,8 @@ export interface Session {
   startedAt: string;
   completedAt: string | null;
   score: number | null;
+  shuffleOptions?: boolean;
+  strategy?: "weighted" | "random";
 }
 export type MasteryStatus = "normal" | "mastered";
 export interface QuestionMastery {
@@ -121,6 +124,9 @@ export function question(value: unknown): Question {
   unique(answers, "正解");
   return {
     id: id(q.id),
+    ...(q.sourceId !== undefined && q.sourceId !== null
+      ? { sourceId: id(q.sourceId) }
+      : {}),
     content: text(q.content, "題幹"),
     options,
     answers,

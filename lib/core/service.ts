@@ -85,7 +85,7 @@ export function bankMastery(s: m.Store, bankId: string): m.BankMastery {
   for (const exam of s.sessions) {
     if (!exam.completedAt || Date.parse(exam.completedAt) <= resetMs) continue;
     for (const q of exam.questions) {
-      const entry = counts.get(q.id);
+      const entry = counts.get(q.sourceId ?? q.id);
       if (!entry) continue;
       const selected = exam.answers[q.id] ?? [];
       if (selected.length === 0) continue;
@@ -161,15 +161,103 @@ export function weightedSample<T>(
   return picked;
 }
 
+function snapshotQuestion(
+  q: m.Question,
+  shuffleOptions: boolean,
+  instanceId?: string,
+): m.Question {
+  const copy = structuredClone(q);
+  if (instanceId && instanceId !== q.id) {
+    copy.sourceId = q.id;
+    copy.id = instanceId;
+  }
+  if (shuffleOptions) {
+    const shuffled = [...copy.options];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    const answerSet = new Set(copy.answers);
+    const remappedAnswers: string[] = [];
+    copy.options = shuffled.map((opt, idx) => {
+      const newId = String.fromCharCode(65 + idx);
+      if (answerSet.has(opt.id)) remappedAnswers.push(newId);
+      return { id: newId, text: opt.text };
+    });
+    copy.answers = remappedAnswers;
+  }
+  return copy;
+}
+
+function pickEndlessQuestion(
+  s: m.Store,
+  bank: m.Bank,
+  examQuestions: m.Question[],
+  strategy: "weighted" | "random",
+): { question: m.Question; instanceId: string } {
+  const seenCounts = new Map<string, number>();
+  for (const q of bank.questions) seenCounts.set(q.id, 0);
+  for (const q of examQuestions) {
+    const origId = q.sourceId ?? q.id;
+    if (seenCounts.has(origId)) {
+      seenCounts.set(origId, seenCounts.get(origId)! + 1);
+    }
+  }
+  const minSeen = Math.min(...seenCounts.values());
+  let candidates = bank.questions.filter(
+    (q) => (seenCounts.get(q.id) ?? 0) === minSeen,
+  );
+  const lastOrigId =
+    examQuestions.length > 0
+      ? (examQuestions[examQuestions.length - 1].sourceId ??
+        examQuestions[examQuestions.length - 1].id)
+      : null;
+  if (lastOrigId && candidates.length > 1) {
+    candidates = candidates.filter((q) => q.id !== lastOrigId);
+  }
+  let chosen: m.Question;
+  if (strategy === "weighted") {
+    const mastery = bankMastery(s, bank.id);
+    const weights = candidates.map((q) => mastery.questions[q.id]?.weight ?? 1);
+    chosen = weightedSample(candidates, weights, 1)[0];
+  } else {
+    chosen = candidates[Math.floor(Math.random() * candidates.length)];
+  }
+  const usedIds = new Set(examQuestions.map((q) => q.id));
+  const instanceId = usedIds.has(chosen.id) ? randomUUID() : chosen.id;
+  return { question: chosen, instanceId };
+}
+
 export function startSession(s: m.Store, value: unknown, now = new Date()) {
   const b = m.object(value);
   const bank = findBank(s, b.bankId);
-  const count = m.integer(b.count, 1, 1000);
   m.check(["quiz", "wrong", "endless"].includes(String(b.mode)), "模式不正確");
+  const mode = b.mode as m.Session["mode"];
   const shuffleOptions = b.shuffleOptions === true;
   const strategy = b.strategy === "random" ? "random" : "weighted";
+  if (mode === "endless") {
+    m.check(bank.questions.length, "沒有符合條件的題目");
+    const picked = pickEndlessQuestion(s, bank, [], strategy);
+    const session: m.Session = {
+      id: randomUUID(),
+      bankId: bank.id,
+      mode,
+      questions: [
+        snapshotQuestion(picked.question, shuffleOptions, picked.instanceId),
+      ],
+      answers: {},
+      startedAt: now.toISOString(),
+      completedAt: null,
+      score: null,
+      shuffleOptions,
+      strategy,
+    };
+    s.sessions.push(session);
+    return session;
+  }
+  const count = m.integer(b.count, 1, 1000);
   let questions = [...bank.questions];
-  if (b.mode === "wrong")
+  if (mode === "wrong")
     questions = questions.filter((q) => {
       const outcomes: { at: string; correct: boolean }[] = [];
       for (const exam of s.sessions) {
@@ -179,7 +267,7 @@ export function startSession(s: m.Store, value: unknown, now = new Date()) {
       const last = outcomes.sort((a,b)=>a.at.localeCompare(b.at)).at(-1);
       return last && !last.correct;
     });
-  if (b.mode !== "wrong" && strategy === "weighted") {
+  if (mode !== "wrong" && strategy === "weighted") {
     const mastery = bankMastery(s, bank.id);
     const weights = questions.map((q) => mastery.questions[q.id]?.weight ?? 1);
     questions = weightedSample(questions, weights, count);
@@ -191,28 +279,13 @@ export function startSession(s: m.Store, value: unknown, now = new Date()) {
     questions = questions.slice(0, count);
   }
   m.check(questions.length, "沒有符合條件的題目");
-  const snapshotQuestions = structuredClone(questions);
-  if (shuffleOptions) {
-    for (const q of snapshotQuestions) {
-      const shuffled = [...q.options];
-      for (let i = shuffled.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-      }
-      const answerSet = new Set(q.answers);
-      const remappedAnswers: string[] = [];
-      q.options = shuffled.map((opt, idx) => {
-        const newId = String.fromCharCode(65 + idx);
-        if (answerSet.has(opt.id)) remappedAnswers.push(newId);
-        return { id: newId, text: opt.text };
-      });
-      q.answers = remappedAnswers;
-    }
-  }
+  const snapshotQuestions = questions.map((q) =>
+    snapshotQuestion(q, shuffleOptions),
+  );
   const session: m.Session = {
     id: randomUUID(),
     bankId: bank.id,
-    mode: b.mode as m.Session["mode"],
+    mode,
     questions: snapshotQuestions,
     answers: {},
     startedAt: now.toISOString(),
@@ -221,6 +294,23 @@ export function startSession(s: m.Store, value: unknown, now = new Date()) {
   };
   s.sessions.push(session);
   return session;
+}
+export function nextEndlessQuestion(s: m.Store, sessionId: unknown) {
+  const exam = session(s, sessionId);
+  m.check(!exam.completedAt, "測驗已交卷");
+  m.check(exam.mode === "endless", "僅無盡模式支援追加題目");
+  const bank = findBank(s, exam.bankId);
+  m.check(bank.questions.length, "題庫目前沒有題目");
+  const strategy = exam.strategy === "random" ? "random" : "weighted";
+  const picked = pickEndlessQuestion(s, bank, exam.questions, strategy);
+  exam.questions.push(
+    snapshotQuestion(
+      picked.question,
+      Boolean(exam.shuffleOptions),
+      picked.instanceId,
+    ),
+  );
+  return exam;
 }
 export function session(s: m.Store, id: unknown) {
   const result = s.sessions.find((v) => v.id === id);
@@ -318,6 +408,12 @@ export function backup(value: unknown): m.Store {
       startedAt: date(e.startedAt),
       completedAt,
       score,
+      ...(typeof e.shuffleOptions === "boolean"
+        ? { shuffleOptions: e.shuffleOptions }
+        : {}),
+      ...(e.strategy === "random" || e.strategy === "weighted"
+        ? { strategy: e.strategy as "random" | "weighted" }
+        : {}),
     };
   });
   m.unique(
