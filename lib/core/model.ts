@@ -5,6 +5,7 @@ export interface Option {
 export interface Question {
   id: string;
   sourceId?: string;
+  optionMap?: Record<string, string>;
   content: string;
   options: Option[];
   answers: string[];
@@ -122,11 +123,20 @@ export function question(value: unknown): Question {
     "正解必須對應存在的選項",
   );
   unique(answers, "正解");
+  let optionMap: Record<string, string> | undefined;
+  if (q.optionMap !== undefined && q.optionMap !== null) {
+    const rawMap = object(q.optionMap);
+    optionMap = {};
+    for (const [k, v] of Object.entries(rawMap)) {
+      optionMap[id(k)] = id(v);
+    }
+  }
   return {
     id: id(q.id),
     ...(q.sourceId !== undefined && q.sourceId !== null
       ? { sourceId: id(q.sourceId) }
       : {}),
+    ...(optionMap ? { optionMap } : {}),
     content: text(q.content, "題幹"),
     options,
     answers,

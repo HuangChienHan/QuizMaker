@@ -228,7 +228,31 @@ test("小考隨機選項順序會重新對應正解代號並正確計分，且�
     });
     const completed = s.submit(state, exam.id);
     assert.equal(completed.score, 100);
+    // 交卷後選項與使用者作答皆還原為原題目預設順序，方便對照詳解
+    assert.deepEqual(
+      completed.questions[0].options.map((o) => o.text),
+      ["正確甲", "錯誤乙", "錯誤丙", "正確丁"],
+    );
+    assert.deepEqual(completed.questions[0].answers, ["A", "D"]);
+    assert.deepEqual(completed.answers[q.id], ["A", "D"]);
   }
+  // 選錯選項時也能正確對應回原題目的錯誤選項代號
+  const wrongExam = s.startSession(state, {
+    bankId: "b1",
+    count: 1,
+    mode: "quiz",
+    shuffleOptions: true,
+  });
+  const wq = wrongExam.questions[0];
+  const shuffledWrongB = wq.options.find((o) => o.text === "錯誤乙").id;
+  s.saveAnswer(state, {
+    sessionId: wrongExam.id,
+    questionId: wq.id,
+    selected: [shuffledWrongB],
+  });
+  const wrongDone = s.submit(state, wrongExam.id);
+  assert.equal(wrongDone.score, 0);
+  assert.deepEqual(wrongDone.answers[wq.id], ["B"]);
   // Original bank question remains untouched
   assert.deepEqual(state.banks[0].questions[0].answers, ["A", "D"]);
   assert.equal(state.banks[0].questions[0].options[0].text, "正確甲");

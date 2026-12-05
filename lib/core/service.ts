@@ -172,6 +172,7 @@ function snapshotQuestion(
     copy.id = instanceId;
   }
   if (shuffleOptions) {
+    const originalOrder = copy.options.map((o) => o.id);
     const shuffled = [...copy.options];
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -179,12 +180,15 @@ function snapshotQuestion(
     }
     const answerSet = new Set(copy.answers);
     const remappedAnswers: string[] = [];
+    const optionMap: Record<string, string> = {};
     copy.options = shuffled.map((opt, idx) => {
-      const newId = String.fromCharCode(65 + idx);
+      const newId = originalOrder[idx] ?? String.fromCharCode(65 + idx);
+      optionMap[newId] = opt.id;
       if (answerSet.has(opt.id)) remappedAnswers.push(newId);
       return { id: newId, text: opt.text };
     });
     copy.answers = remappedAnswers;
+    copy.optionMap = optionMap;
   }
   return copy;
 }
@@ -326,9 +330,32 @@ export function saveAnswer(s: m.Store, value: unknown) {
   exam.answers[q.id] = m.selection(q, b.selected);
   return exam;
 }
+function restoreShuffledOptions(exam: m.Session) {
+  for (const q of exam.questions) {
+    if (!q.optionMap) continue;
+    const map = q.optionMap;
+    const restoredOptions = q.options.map((opt) => ({
+      id: map[opt.id] ?? opt.id,
+      text: opt.text,
+    }));
+    restoredOptions.sort((a, b) => a.id.localeCompare(b.id));
+    q.options = restoredOptions;
+    q.answers = q.answers
+      .map((a) => map[a] ?? a)
+      .sort((a, b) => a.localeCompare(b));
+    if (exam.answers[q.id]) {
+      exam.answers[q.id] = exam.answers[q.id]
+        .map((a) => map[a] ?? a)
+        .sort((a, b) => a.localeCompare(b));
+    }
+    delete q.optionMap;
+  }
+}
+
 export function submit(s: m.Store, id: unknown, now = new Date()) {
   const exam = session(s, id);
   if (exam.completedAt) return exam;
+  restoreShuffledOptions(exam);
   exam.score =
     (exam.questions.filter((q) =>
       m.equalAnswers(q.answers, exam.answers[q.id] ?? []),
